@@ -72,11 +72,11 @@ A private, responsive Flask/PostgreSQL business workspace for FRIEDEN PROXY (PVT
 6. Inspect Railway deployment logs before opening the application.
 7. Test the new modules with non-production records before using live inventory, costing or financial data.
 
-The app uses the existing `DATABASE_URL`, `SECRET_KEY`, `OWNER_EMAIL`, `OWNER_PASSWORD`, `OWNER_NAME`, `APP_ENV`, `COOKIE_SECURE` and `APP_TIMEZONE` settings. This release adds no new environment variables.
+The web app uses `DATABASE_URL`, `SECRET_KEY`, `OWNER_EMAIL`, `OWNER_PASSWORD`, `OWNER_NAME`, `APP_ENV`, `COOKIE_SECURE` and `APP_TIMEZONE`. Keep `COOKIE_SECURE=true` in production. The optional off-site backup worker uses its own service variables and is configured separately; see `backup_worker/README.md`.
 
 ## Database behaviour
 
-The new operational modules use additive tables: `supplier`, `inventory_item`, `purchase_order`, `purchase_order_item`, `stock_movement`, `project_cost`, `document_record`, `work_task` and `notification`. The application creates missing tables through `db.create_all()` at startup. This release does not require manual SQL or a destructive migration and does not alter existing client, quotation, invoice, payment, job, AMC or user records. The existing advance-payment receipt migration remains versioned and idempotent. Always take a backup before deployment; never delete the Railway PostgreSQL volume.
+The operational suite and Phase 1 use additive application tables for inventory/procurement, costs, documents, tasks/notifications, authentication/financial audit, company settings, system/backup events and migration tracking. The app creates missing tables via `db.create_all()` and applies forward-only column additions for existing tables, including frozen company-document snapshots. It does not require manual SQL or a destructive schema migration. The existing advance-receipt backfill remains versioned and idempotent. Always take a backup before deployment; never delete the Railway PostgreSQL volume.
 
 Documents are stored as database binary data (maximum 16 MB per file). This is durable on Railway but increases PostgreSQL storage usage; a dedicated object-storage service may be preferable if the document library grows substantially.
 
@@ -91,3 +91,58 @@ node --check static/app.js
 ```
 
 See `AUDIT-REPORT.md` and `UPDATE-INSTRUCTIONS.txt` for release-specific checks and deployment steps.
+
+
+
+
+## Phase 1 — Production readiness and business protection
+
+### Security hardening
+
+- Sign-in uses email and password only. Two-factor authentication, authenticator enrolment, recovery codes and MFA reset workflows have been removed at the client's request.
+- Login failures remain rate-limited and written to the owner-visible Security Events page. Auth events do not store passwords.
+- Production login uses no-store response headers, strict HTTPS-only session-cookie configuration, secure HttpOnly/SameSite cookies and an eight-hour idle timeout.
+- The application uses secure, HttpOnly, SameSite=Lax session cookies and eight-hour idle expiry.
+
+### Financial audit and controls
+
+- Financial events are recorded in the append-oriented Financial Audit Log, including quotation state changes, invoice creation/status, advance receipts, later receipts, reversals and company setting changes.
+- Payments are corrected by reversal entries with a reason; the original receipt stays visible and invoice status/balance are recalculated from non-reversed receipts.
+- Invoice Paid status is derived from recorded payment transactions, not a free-form status field.
+- Monthly close reports provide period summaries and CSV export. Currency totals are grouped separately; currencies are not added together without conversion.
+- Finance and audit access remains permission-controlled. Platform Owner destructive cleanup is separate from ordinary finance correction workflows.
+
+### Company configuration and document history
+
+- Management can maintain legal/trading name, address, business registration number, phone, email, website, bank details, default currency, quotation validity, warranty/payment terms, invoice terms, signatory and document footer.
+- New quotations and invoices store a company-configuration snapshot. Re-downloading a document uses the issuer settings saved with that document rather than silently applying later settings changes.
+- During the first snapshot migration, older documents with no saved company snapshot are backfilled once with the current Company Settings values. If an older issued PDF used different issuer details that are no longer in the settings, retain its original downloaded PDF; those former values cannot be reconstructed from the old database record.
+
+### Backup and recovery layers
+
+1. **Owner logical export:** Developer → Backup & Restore downloads a checksummed ZIP of application tables and document bytes. The owner password and typed phrase are required.
+2. **Railway volume snapshots:** Enable Daily (6-day retention), Weekly (about 1 month of retention) and Monthly (about 3 months of retention) schedules where available and appropriate for the current Railway plan/workspace.
+3. **Railway PostgreSQL PITR:** Consider enabling it where available and affordable; current Railway documentation describes an approximately four-week recovery window after the first base backup is complete.
+4. **Optional encrypted off-site Cron worker:** `backup_worker/` contains a separate service that runs `pg_dump`, encrypts the dump with chunked AES-256-GCM, uploads it to a private S3-compatible Railway Bucket, verifies the uploaded object and applies configurable retention (90 days by default). It is not activated by the web-app deployment alone. Follow `backup_worker/README.md` to create the separate Railway service, configure Bucket variable references, set the encryption key and schedule the Cron job.
+
+Restore tools are command-line only. First restore drills must use a separate empty recovery database, never the production database. Keep the logical-backup `SECRET_KEY` and off-site `BACKUP_ENCRYPTION_KEY` in a password manager, separately from the code repository. Perform restore drills periodically; an untested backup is not a verified recovery plan.
+
+### Owner system monitoring
+
+- Developer → System Monitoring shows PostgreSQL connectivity/size, active accounts, table counts, document storage, process uptime, recent authentication failures, financial audit volume, application error events and backup activity.
+- Railway deployment/build logs remain in Railway. The web app cannot inspect provider build logs directly.
+
+
+## Platform Owner Developer Control (pre-handover cleanup)
+
+The latest release adds a private **Developer Control** area visible only to the `owner` role. It is intended for the software developer/Platform Owner to remove demonstration records before client handover. Management, Technical Team and Worker accounts cannot open these routes.
+
+### Selective deletion
+
+The Platform Owner can search and delete individual companies, quotations (including their revision family), invoices (including linked receipts), payment receipts, jobs/projects, service/AMC contracts, service visits, assets/devices, inventory items, suppliers, purchase orders, stored documents and company tasks. Deletions require the current Platform Owner password, an exact record-name/reference confirmation and an audit reason. Related records are either deleted or safely unlinked according to the module relationship rules shown on the screen.
+
+### Full pre-handover reset
+
+The same area includes a **Clear all operational demo data** operation. It removes CRM, quotation, invoice, payment, job, AMC, asset, inventory, procurement, document, task and notification records in foreign-key-safe order. The Platform Owner account is always preserved. Non-owner workspace accounts are preserved unless the separate optional checkbox is selected. App migration records and the Developer Audit Log are retained.
+
+Every deletion is permanent. **Take a Railway PostgreSQL backup before using selective deletion or the full reset.** A new `developer_audit_log` table is created automatically by the app's existing `db.create_all()` startup process; no new environment variable or Python dependency is required.

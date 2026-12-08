@@ -1,0 +1,7 @@
+{% extends 'base.html' %}
+{% block title %}Security activity · FRIEDEN PROXY{% endblock %}
+{% block crumb %}Developer <span class="crumb-slash">/</span> Security activity{% endblock %}
+{% block content %}
+<div class="page-heading"><div><div class="section-kicker">ACCOUNT SECURITY</div><h1>Security <em>activity.</em></h1><p>Recent sign-in, password and permission events across the workspace. Passwords and other credentials are never displayed here.</p></div></div>
+<section class="panel security-events-panel"><div class="panel-heading"><div><div class="section-kicker">GLOBAL AUTHENTICATION HISTORY</div><h2>Recent sign-in events</h2></div></div>{% if events %}<div class="table-responsive security-events-table-wrap"><table class="table app-table"><thead><tr><th>Date & time</th><th>Account</th><th>Event</th><th>IP address</th><th>Device / browser</th><th>Details</th></tr></thead><tbody>{% for event in events %}<tr><td>{{ event.created_at.strftime('%d %b %Y · %H:%M') }}</td><td>{{ event.email or '—' }}</td><td>{{ event.event_type.replace('_',' ').title() }}</td><td>{{ event.ip_address or '—' }}</td><td>{{ event.user_agent or '—' }}</td><td>{{ event.detail or '—' }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty-inline">No security events recorded yet.</div>{% endif %}</section>
+{% endblock %}

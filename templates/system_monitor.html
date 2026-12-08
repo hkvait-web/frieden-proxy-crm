@@ -1,0 +1,43 @@
+{% extends 'base.html' %}
+{% block title %}System monitoring · FRIEDEN PROXY{% endblock %}
+{% block crumb %}Developer <span class="crumb-slash">/</span> System monitoring{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div><div class="section-kicker">PLATFORM HEALTH</div><h1>System <em>monitoring.</em></h1><p>Live checks from the running application process. Host build logs remain available in Railway.</p></div>
+  <span class="status-pill {{ 'status-green' if db_ok else 'status-danger' }}">{{ 'Database connected' if db_ok else 'Database unavailable' }}</span>
+</div>
+<div class="stat-grid system-monitor-stats">
+  <div class="stat-card"><span class="stat-label">DATABASE</span><strong class="stat-value">{{ 'Online' if db_ok else 'Offline' }}</strong><small>{{ db_dialect }}</small></div>
+  <div class="stat-card"><span class="stat-label">ACTIVE USERS</span><strong class="stat-value">{{ users_active }}</strong><small>Enabled accounts</small></div>
+  <div class="stat-card"><span class="stat-label">TABLES</span><strong class="stat-value">{{ table_counts|length }}</strong><small>Application tables</small></div>
+  <div class="stat-card"><span class="stat-label">DATABASE SIZE</span><strong class="stat-value">{{ (db_size / 1073741824)|round(2) if db_size is not none else '—' }}{% if db_size is not none %} GB{% endif %}</strong><small>PostgreSQL reported size</small></div>
+  <div class="stat-card"><span class="stat-label">AUTH FAILURES · 24H</span><strong class="stat-value">{{ auth_failures_24h }}</strong><small>Failed or throttled sign-ins</small></div>
+  <div class="stat-card"><span class="stat-label">FINANCIAL AUDIT · 30D</span><strong class="stat-value">{{ financial_events_30d }}</strong><small>Recorded financial events</small></div>
+  <div class="stat-card"><span class="stat-label">DOCUMENT STORAGE</span><strong class="stat-value">{{ (document_bytes / 1048576)|round(1) }} MB</strong><small>Files stored in PostgreSQL</small></div>
+  <div class="stat-card"><span class="stat-label">PROCESS UPTIME</span><strong class="stat-value">{{ uptime_seconds // 86400 }}d {{ (uptime_seconds % 86400) // 3600 }}h</strong><small>{{ (uptime_seconds % 3600) // 60 }} minutes since this process started</small></div>
+</div>
+<div class="settings-grid system-monitor-grid mt-4">
+  <section class="panel settings-panel system-monitor-panel">
+    <div class="section-kicker">APPLICATION</div><h2>Runtime information</h2>
+    <div class="profile-security-row"><span>Environment</span><strong>{{ app_env }}</strong></div>
+    <div class="profile-security-row"><span>Application version</span><strong>{{ app_version }}</strong></div>
+    <div class="profile-security-row"><span>Python version</span><strong>{{ python_version }}</strong></div>
+    <div class="profile-security-row"><span>Database</span><strong>{{ db_dialect }}</strong></div>
+    {% if db_error %}<p class="text-danger mt-3">Database check error: {{ db_error }}</p>{% endif %}
+    <p class="form-text mt-3">Uptime measures this application process only. Railway may restart or replace the container during deployments and maintenance.</p>
+  </section>
+  <section class="panel settings-panel system-monitor-panel">
+    <div class="section-kicker">DATA VOLUME</div><h2>Application table counts</h2>
+    <div class="monitor-table-counts">{% for name,count in table_counts.items()|sort %}<div><span>{{ name }}</span><strong>{{ count }}</strong></div>{% endfor %}</div>
+    <p class="form-text mt-3">Document storage is counted separately from the reported PostgreSQL database size.</p>
+  </section>
+</div>
+<section class="panel mt-4 system-monitor-panel">
+  <div class="panel-heading"><div><div class="section-kicker">ERROR EVENTS</div><h2>Recent application errors</h2></div></div>
+  {% if latest_errors %}<div class="table-responsive system-monitor-table-wrap"><table class="table app-table"><thead><tr><th>Date</th><th>Level</th><th>Component</th><th>Endpoint</th><th>Summary</th></tr></thead><tbody>{% for event in latest_errors %}<tr><td>{{ event.created_at.strftime('%d %b %Y · %H:%M') }}</td><td>{{ event.level }}</td><td>{{ event.component }}</td><td>{{ event.endpoint or '—' }}</td><td>{{ event.summary }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty-inline">No application errors have been recorded.</div>{% endif %}
+</section>
+<section class="panel mt-4 system-monitor-panel">
+  <div class="panel-heading"><div><div class="section-kicker">BACKUP STATUS</div><h2>Recent backup activity</h2></div><a class="btn btn-secondary-custom" href="{{ url_for('backup_center') }}">Backup centre</a></div>
+  {% if recent_backups %}<div class="table-responsive system-monitor-table-wrap"><table class="table app-table"><thead><tr><th>Date</th><th>Filename</th><th>Size</th><th>Status</th></tr></thead><tbody>{% for event in recent_backups %}<tr><td>{{ event.created_at.strftime('%d %b %Y · %H:%M') }}</td><td>{{ event.filename }}</td><td>{{ (event.size_bytes / 1048576)|round(2) }} MB</td><td>{{ event.outcome }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty-inline">No application-level or off-site backup events have been recorded.</div>{% endif %}
+</section>
+{% endblock %}

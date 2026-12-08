@@ -12,7 +12,7 @@ ROLE_LABELS = {
 ROLE_PERMISSIONS = {
     "owner": {"*"},
     "management": {
-        "dashboard.view", "clients.view", "clients.manage",
+        "dashboard.view", "clients.view", "clients.manage", "settings.company.manage", "finance.audit.view", "finance.payment.reverse",
         "quotations.view", "quotations.create", "quotations.edit",
         "quotations.approve", "quotations.mark_sent", "quotations.download",
         "invoices.view", "invoices.create", "invoices.edit", "invoices.download",
@@ -85,6 +85,9 @@ GRANTABLE_BY_MANAGEMENT = {
     "tasks.update_assigned": "Update assigned task status",
     "notifications.view": "View personal notifications",
     "employees.performance.view": "View employee workload and performance summaries",
+    "settings.company.manage": "Manage company identity, document defaults and bank details",
+    "finance.audit.view": "View immutable financial audit history",
+    "finance.payment.reverse": "Reverse a recorded payment with an audit reason",
 }
 
 PERMISSION_DEPENDENCIES = {
@@ -118,6 +121,7 @@ PERMISSION_DEPENDENCIES = {
     "documents.delete": {"documents.view_all"},
     "tasks.manage": {"tasks.view_all"},
     "tasks.update_assigned": {"tasks.view_assigned"},
+    "finance.payment.reverse": {"payments.view", "payments.record"},
 }
 
 

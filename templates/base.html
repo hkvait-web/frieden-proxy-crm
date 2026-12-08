@@ -13,7 +13,7 @@
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
-  <link href="{{ url_for('static', filename='app.css') }}?v=16" rel="stylesheet">
+  <link href="{{ url_for('static', filename='app.css') }}?v=21" rel="stylesheet">
   {% block head %}{% endblock %}
   {% if current_user.is_authenticated %}
   <style>html.auth-session-pending body{visibility:hidden}</style>
@@ -116,9 +116,20 @@
     <nav class="side-nav">
       {% if current_user.role == 'owner' %}<a class="nav-link-custom {% if request.endpoint == 'accounts' %}active{% endif %}" href="{{ url_for('accounts') }}"><i class="bi bi-shield-lock"></i><span>Access control</span></a>{% endif %}
       {% if can_access('users.permissions_manage') %}<a class="nav-link-custom {% if request.endpoint == 'manage_team_permissions' %}active{% endif %}" href="{{ url_for('manage_team_permissions') }}"><i class="bi bi-person-lock"></i><span>Individual permissions</span></a>{% endif %}
+      {% if can_access('settings.company.manage') %}<a class="nav-link-custom {% if request.endpoint == 'company_settings' %}active{% endif %}" href="{{ url_for('company_settings') }}"><i class="bi bi-building-gear"></i><span>Company settings</span></a>{% endif %}
+      {% if can_access('finance.audit.view') %}<a class="nav-link-custom {% if request.endpoint == 'financial_audit' %}active{% endif %}" href="{{ url_for('financial_audit') }}"><i class="bi bi-journal-check"></i><span>Financial audit</span></a>{% endif %}
       {% if can_access('employees.performance.view') %}<a class="nav-link-custom {% if request.endpoint == 'team_performance' %}active{% endif %}" href="{{ url_for('team_performance') }}"><i class="bi bi-people"></i><span>Employee workload</span></a>{% endif %}
       {% if can_access('clients.view') %}<a class="nav-link-custom {% if request.args.get('status') == 'new' %}active{% endif %}" href="{{ url_for('clients') }}?status=new"><i class="bi bi-stars"></i><span>New leads</span></a>{% endif %}
       {% if can_access('clients.view') %}<a class="nav-link-custom {% if request.args.get('status') == 'yellow' %}active{% endif %}" href="{{ url_for('clients') }}?status=yellow"><i class="bi bi-send-check"></i><span>Quotation follow-ups</span></a>{% endif %}
+    </nav>
+    {% endif %}
+    {% if current_user.role == 'owner' %}
+    <div class="workspace-label nav-lower-label">DEVELOPER</div>
+    <nav class="side-nav">
+      <a class="nav-link-custom {% if request.endpoint == 'developer_tools' %}active{% endif %}" href="{{ url_for('developer_tools') }}"><i class="bi bi-database-x"></i><span>Developer control</span></a>
+      <a class="nav-link-custom {% if request.endpoint == 'backup_center' %}active{% endif %}" href="{{ url_for('backup_center') }}"><i class="bi bi-database-down"></i><span>Backup & restore</span></a>
+      <a class="nav-link-custom {% if request.endpoint == 'system_monitor' %}active{% endif %}" href="{{ url_for('system_monitor') }}"><i class="bi bi-activity"></i><span>System monitoring</span></a>
+      <a class="nav-link-custom {% if request.endpoint == 'security_events' %}active{% endif %}" href="{{ url_for('security_events') }}"><i class="bi bi-shield-lock"></i><span>Security activity</span></a>
     </nav>
     {% endif %}
     <div class="workspace-label nav-lower-label">ACCOUNT</div>
@@ -188,7 +199,7 @@
 </div>
 {% endif %}
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
-<script src="{{ url_for('static', filename='app.js') }}?v=3"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

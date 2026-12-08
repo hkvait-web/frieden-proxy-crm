@@ -1681,3 +1681,272 @@ body { background: #fbf5ed; }
   .collection-bar-column strong { font-size: 8px; }
   .task-summary-strip { grid-template-columns: minmax(0,1fr); }
 }
+
+
+/* Platform Owner Developer Control — private, high-impact cleanup workspace */
+.developer-owner-pill{display:inline-flex;align-items:center;gap:8px;padding:9px 13px;border:1px solid #d8bea3;border-radius:999px;background:linear-gradient(120deg,#fff8ef,#f0dfcb);color:#69432f;font:700 10px 'Manrope',sans-serif;white-space:nowrap}
+.developer-warning{border-color:#e6b8a7;background:linear-gradient(100deg,#fff1eb,#fff9f5)}
+.developer-stats-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin:18px 0 22px}
+.developer-stats-grid .stat-card{min-width:0;background:linear-gradient(145deg,#fffaf3,#f5e9db);border:1px solid #e6d1bc;box-shadow:0 7px 22px rgba(75,48,31,.055)}
+.developer-stats-grid .stat-value{font-size:25px;color:#292f38}
+.developer-stats-grid .stat-card small{color:#77634f}
+.developer-layout-grid{display:grid;grid-template-columns:minmax(0,1.03fr) minmax(0,.97fr);gap:18px;align-items:start}
+.developer-panel,.developer-reset-panel,.developer-audit-panel{min-width:0;padding:22px;border:1px solid #e4d1bd;background:linear-gradient(145deg,rgba(255,251,245,.97),rgba(246,234,219,.95));box-shadow:0 12px 32px rgba(68,43,27,.07)}
+.developer-panel .panel-heading,.developer-reset-panel .panel-heading,.developer-audit-panel .panel-heading{margin-bottom:14px}
+.developer-help{margin:0 0 18px;color:#66594e;font-size:11px;line-height:1.65}
+.developer-delete-form .form-label,.developer-reset-form .form-label{color:#4e3e32;font-size:10px;font-weight:800;letter-spacing:.035em}
+.developer-delete-form .form-control,.developer-delete-form .form-select,.developer-reset-form .form-control{border-color:#d8c4ae;background:rgba(255,255,255,.82);color:#2d3036;min-height:42px}
+.developer-delete-form .form-control:focus,.developer-delete-form .form-select:focus,.developer-reset-form .form-control:focus{border-color:#bd8058;box-shadow:0 0 0 .2rem rgba(193,111,67,.13)}
+.developer-selected-note{margin-top:8px;padding:9px 11px;border:1px dashed #d4b89b;border-radius:8px;background:#fff8ee;color:#76563d;font-size:10px;line-height:1.5;overflow-wrap:anywhere}
+.developer-impact-list{margin-top:20px;padding:14px 15px;border-radius:10px;background:rgba(238,224,206,.62);color:#5e5044;font-size:10px;line-height:1.65}
+.developer-impact-list strong{display:block;color:#49382c;font-size:11px;margin-bottom:5px}
+.developer-impact-list ul{margin:0;padding-left:17px}.developer-impact-list li+li{margin-top:5px}
+.developer-preserve-box{display:flex;gap:11px;align-items:flex-start;padding:13px;border:1px solid #c7d9cd;border-radius:10px;background:linear-gradient(110deg,#f2faf3,#f8fbf5);margin-bottom:17px;color:#315742}
+.developer-preserve-box>i{font-size:18px}.developer-preserve-box strong,.developer-preserve-box span{display:block}.developer-preserve-box strong{font-size:11px;margin-bottom:3px}.developer-preserve-box span{font-size:9px;line-height:1.55;color:#597462}
+.developer-account-reset-check{display:flex;gap:9px;align-items:flex-start;margin-top:16px;padding:12px;border:1px solid #e3c8b8;border-radius:9px;background:#fff6f0}
+.developer-account-reset-check .form-check-input{margin-top:3px}.developer-account-reset-check label{display:block}.developer-account-reset-check strong,.developer-account-reset-check small{display:block}.developer-account-reset-check strong{color:#75402d;font-size:10px}.developer-account-reset-check small{color:#856d60;font-size:9px;margin-top:4px;line-height:1.5}
+.developer-reset-panel .danger-icon{background:#fae4dc;color:#a84830}
+.developer-audit-panel{margin-top:18px}.developer-audit-panel .app-table{min-width:760px}.developer-audit-panel .app-table td{color:#4f463d}.developer-audit-panel .app-table small{color:#897765!important}
+@media(max-width:1280px){.developer-stats-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:900px){.developer-layout-grid{grid-template-columns:1fr}.developer-stats-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:600px){.developer-stats-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.developer-stats-grid .stat-card{padding:13px}.developer-stats-grid .stat-value{font-size:22px}.developer-panel,.developer-reset-panel,.developer-audit-panel{padding:15px}.developer-heading{align-items:flex-start}.developer-owner-pill{font-size:9px}.developer-audit-panel .panel-heading{align-items:flex-start}}
+
+.developer-record-search{margin:0 0 18px;padding:12px;border:1px solid #e5d1bc;border-radius:10px;background:rgba(250,239,225,.55)}.developer-record-search .form-control{border-color:#d8c4ae;background:#fffdf9}.developer-record-search .btn{border-color:#c7ac91;color:#62472f;font-size:10px}.developer-clear-search{display:inline-block;margin-top:7px;color:#98512f;font-size:10px;font-weight:700}
+
+
+/* Financial audit: keep filters, long labels and audit records inside the panel. */
+.financial-audit-panel {
+  min-width: 0;
+  padding: 22px;
+  overflow: hidden;
+}
+.financial-audit-filter-bar {
+  display: grid;
+  grid-template-columns: minmax(170px, 1.15fr) minmax(150px, .9fr) minmax(145px, .8fr) minmax(145px, .8fr) auto;
+  gap: 12px;
+  align-items: end;
+  margin: 0 0 20px;
+  min-width: 0;
+}
+.financial-audit-filter-bar .field-group {
+  min-width: 0;
+  width: 100%;
+}
+.financial-audit-filter-bar .form-control,
+.financial-audit-filter-bar .form-select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.financial-audit-filter-bar > .btn {
+  min-height: 42px;
+  white-space: nowrap;
+}
+.financial-audit-panel .table-responsive {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+.financial-audit-table {
+  width: 100%;
+  min-width: 920px;
+  margin-bottom: 0;
+  table-layout: fixed;
+}
+.financial-audit-table th,
+.financial-audit-table td {
+  padding: 12px 11px;
+  vertical-align: middle;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  line-height: 1.5;
+}
+.financial-audit-table th:nth-child(1) { width: 150px; }
+.financial-audit-table th:nth-child(2) { width: 160px; }
+.financial-audit-table th:nth-child(3) { width: 145px; }
+.financial-audit-table th:nth-child(4) { width: 145px; }
+.financial-audit-table th:nth-child(5) { width: 145px; }
+.financial-audit-table th:nth-child(6) { width: 230px; }
+.financial-audit-table .status-pill {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+.financial-audit-table small {
+  display: block;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+@media (max-width: 1000px) {
+  .financial-audit-filter-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .financial-audit-filter-bar > .btn {
+    width: 100%;
+  }
+}
+@media (max-width: 600px) {
+  .financial-audit-panel { padding: 15px 12px; }
+  .financial-audit-filter-bar { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .financial-audit-table { min-width: 880px; }
+  .financial-audit-table th,
+  .financial-audit-table td { padding: 10px 9px; }
+}
+
+
+/* Phase 1 maintenance-page layout hardening — December 2026.
+   Constrain long labels, values and tables so they wrap inside their panels. */
+.company-settings-form,
+.backup-center-grid,
+.system-monitor-grid,
+.system-monitor-stats,
+.security-events-panel {
+  min-width: 0;
+  max-width: 100%;
+}
+.company-settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.company-settings-panel,
+.backup-center-panel,
+.system-monitor-panel,
+.security-events-panel {
+  min-width: 0;
+  max-width: 100%;
+  padding: 22px;
+  box-sizing: border-box;
+}
+.company-settings-panel .panel-heading,
+.backup-center-panel .panel-heading,
+.system-monitor-panel .panel-heading,
+.security-events-panel .panel-heading {
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+.company-settings-panel .panel-heading > div,
+.backup-center-panel .panel-heading > div,
+.system-monitor-panel .panel-heading > div,
+.security-events-panel .panel-heading > div {
+  min-width: 0;
+  max-width: 100%;
+}
+.company-settings-panel .form-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 18px;
+  min-width: 0;
+}
+.company-settings-panel .field-group,
+.company-settings-panel .field-group > *,
+.company-settings-actions,
+.company-settings-actions .form-text {
+  min-width: 0;
+  max-width: 100%;
+}
+.company-settings-panel .form-control,
+.company-settings-panel .form-select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.company-settings-panel textarea { resize: vertical; overflow-wrap: anywhere; }
+.company-settings-actions {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+}
+.company-settings-actions .form-text {
+  flex: 1 1 360px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.company-settings-actions .btn { flex: 0 0 auto; white-space: normal; }
+.backup-center-panel p,
+.backup-center-panel li,
+.system-monitor-panel p,
+.security-events-panel p {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  line-height: 1.6;
+}
+.backup-center-panel code,
+.system-monitor-panel code,
+.security-events-panel code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.backup-center-panel .backup-steps { padding-left: 1.35rem; }
+.backup-center-panel .backup-steps li { padding-left: .15rem; margin-bottom: .55rem; }
+.backup-center-panel .d-flex { min-width: 0; flex-wrap: wrap; }
+.backup-center-panel .btn { white-space: normal; max-width: 100%; }
+.system-monitor-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.system-monitor-stats .stat-card { min-width: 0; overflow: hidden; }
+.system-monitor-stats .stat-value,
+.system-monitor-stats .stat-card small { overflow-wrap: anywhere; word-break: normal; }
+.system-monitor-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.system-monitor-panel .profile-security-row { min-width: 0; gap: 12px; }
+.system-monitor-panel .profile-security-row span,
+.system-monitor-panel .profile-security-row strong { min-width: 0; overflow-wrap: anywhere; }
+.system-monitor-panel .monitor-table-counts { min-width: 0; }
+.system-monitor-panel .monitor-table-counts > div { min-width: 0; gap: 12px; }
+.system-monitor-panel .monitor-table-counts > div span { min-width: 0; overflow-wrap: anywhere; }
+.system-monitor-table-wrap,
+.security-events-table-wrap,
+.backup-center-panel .table-responsive {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+.system-monitor-table-wrap .app-table,
+.security-events-table-wrap .app-table,
+.backup-center-panel .app-table {
+  min-width: 760px;
+  table-layout: auto;
+}
+.system-monitor-table-wrap th,
+.system-monitor-table-wrap td,
+.security-events-table-wrap th,
+.security-events-table-wrap td,
+.backup-center-panel .app-table th,
+.backup-center-panel .app-table td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  vertical-align: middle;
+  line-height: 1.5;
+}
+.security-events-table-wrap .app-table { min-width: 1040px; }
+.security-events-table-wrap form { min-width: 190px; max-width: 100%; }
+.security-events-table-wrap .form-control { min-width: 0; max-width: 100%; }
+
+@media (max-width: 1050px) {
+  .system-monitor-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .system-monitor-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 700px) {
+  .company-settings-panel,
+  .backup-center-panel,
+  .system-monitor-panel,
+  .security-events-panel { padding: 16px 13px; }
+  .company-settings-panel .form-grid { grid-template-columns: minmax(0, 1fr); }
+  .company-settings-panel .field-span-2 { grid-column: auto; }
+  .company-settings-actions { flex-direction: column; align-items: stretch; }
+  .company-settings-actions .btn { width: 100%; }
+  .system-monitor-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+}
+@media (max-width: 420px) {
+  .system-monitor-stats { grid-template-columns: minmax(0, 1fr); }
+}

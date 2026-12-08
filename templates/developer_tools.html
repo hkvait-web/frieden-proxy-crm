@@ -1,0 +1,119 @@
+{% extends 'base.html' %}
+{% block title %}Developer control · FRIEDEN PROXY{% endblock %}
+{% block crumb %}Developer control{% endblock %}
+{% block content %}
+<div class="page-heading developer-heading">
+  <div><div class="section-kicker">PRIVATE PLATFORM OWNER AREA</div><h1>Developer <em>control.</em></h1><p>Prepare the workspace for handover by removing demo and testing records safely.</p></div>
+  <span class="developer-owner-pill"><i class="bi bi-shield-lock-fill"></i> Platform Owner only</span>
+</div>
+<div class="owner-control-banner developer-warning"><span class="owner-control-icon"><i class="bi bi-exclamation-triangle-fill"></i></span><div><strong>Permanent data deletion</strong><span>This console is available only to your Platform Owner account. Deletions are irreversible. Take a Railway PostgreSQL backup before cleanup. Every action requires your current password, a matching confirmation and an audit reason.</span></div></div>
+
+<div class="developer-stats-grid">
+  <div class="stat-card"><span class="stat-label">COMPANIES</span><strong class="stat-value">{{ summary.client }}</strong><small>Client profiles</small></div>
+  <div class="stat-card"><span class="stat-label">QUOTATIONS</span><strong class="stat-value">{{ summary.quotation }}</strong><small>Including revisions</small></div>
+  <div class="stat-card"><span class="stat-label">INVOICES</span><strong class="stat-value">{{ summary.invoice }}</strong><small>Including linked receipts</small></div>
+  <div class="stat-card"><span class="stat-label">JOBS & PROJECTS</span><strong class="stat-value">{{ summary.project }}</strong><small>Operational records</small></div>
+  <div class="stat-card"><span class="stat-label">PAYMENT RECEIPTS</span><strong class="stat-value">{{ summary.payment }}</strong><small>Advances and later payments</small></div>
+  <div class="stat-card"><span class="stat-label">OTHER RECORDS</span><strong class="stat-value">{{ summary.service_contract + summary.service_visit + summary.asset + summary.inventory_item + summary.supplier + summary.purchase_order + summary.document + summary.task }}</strong><small>Services, assets, stock, files and tasks</small></div>
+</div>
+
+<div class="developer-layout-grid">
+  <section class="panel developer-panel">
+    <div class="panel-heading"><div><div class="section-kicker">TARGETED CLEANUP</div><h2>Delete a selected record</h2></div><span class="side-card-icon"><i class="bi bi-trash3"></i></span></div>
+    <p class="developer-help">Use this for individual demo companies, quotations, invoices, receipts, jobs or other test records. Related child records are handled according to the relationship rules shown below.</p>
+    <form method="get" action="{{ url_for('developer_tools') }}" class="developer-record-search">
+      <label class="form-label" for="developerSearch">Find an older test record</label>
+      <div class="input-group"><input class="form-control" id="developerSearch" name="q" value="{{ search }}" placeholder="Search company, quotation, invoice, job, asset…"><button class="btn btn-outline-secondary" type="submit"><i class="bi bi-search"></i> Search</button></div>
+      {% if search %}<a class="developer-clear-search" href="{{ url_for('developer_tools') }}">Clear search</a>{% endif %}
+    </form>
+    <form method="post" action="{{ url_for('developer_delete_record') }}" class="developer-delete-form" id="developerDeleteForm">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="form-label" for="record_key">Select record type and record</label>
+      <select class="form-select" id="record_key" name="record_key" required>
+        <option value="">Choose a record to delete…</option>
+        {% for group in record_groups %}
+          <optgroup label="{{ group.label }} · {{ group.count }} total">
+            {% for row in group.rows %}
+              <option value="{{ group.entity }}:{{ row.id }}" data-confirm-value="{{ row.confirmation|e }}">{{ row.title }} — {{ row.subtitle }}</option>
+            {% endfor %}
+          </optgroup>
+        {% endfor %}
+      </select>
+      <div class="developer-selected-note" id="developerSelectedNote">Choose a record to see the exact confirmation text required.</div>
+      <label class="form-label mt-3" for="confirm_value">Type the exact record name or reference</label>
+      <input class="form-control" id="confirm_value" name="confirm_value" required autocomplete="off" placeholder="Exact company name / quotation / invoice reference">
+      <label class="form-label mt-3" for="delete_reason">Reason for deletion</label>
+      <input class="form-control" id="delete_reason" name="reason" required minlength="8" maxlength="500" placeholder="e.g. Demo data created during pre-handover testing">
+      <label class="form-label mt-3" for="delete_owner_password">Platform Owner password</label>
+      <input class="form-control" id="delete_owner_password" name="owner_password" type="password" required autocomplete="current-password" placeholder="Confirm with your current password">
+      <button class="btn btn-danger w-100 mt-4" type="submit"><i class="bi bi-trash3"></i> Permanently delete selected record</button>
+    </form>
+    <div class="developer-impact-list">
+      <strong>Relationship handling</strong>
+      <ul>
+        <li>Deleting a quotation removes its full revision family and quotation history, but unlinks rather than deletes any separately issued invoice or job.</li>
+        <li>Deleting an invoice removes its payment receipts and invoice history; linked library documents are retained and unlinked.</li>
+        <li>Deleting a company removes its client, quotation, invoice, job, service, asset, meeting and related task records. Stock and purchasing history are retained but detached from that company/job.</li>
+        <li>Deleting a job removes its job tasks, progress updates and project costs. Inventory and supplier transactions are retained but detached.</li>
+        <li>Deleting a supplier also removes its purchase orders, while received stock movements are retained and unlinked. Deleting an inventory item removes its stock movements and purchase-order lines, so use that only for test items.</li>
+        <li>Deleting an AMC contract removes its scheduled/completed visits and unlinks covered assets. Deleting a payment receipt recalculates the invoice balance and payment status.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="panel developer-reset-panel">
+    <div class="panel-heading"><div><div class="section-kicker">PRE-HANDOVER CLEANUP</div><h2>Clear all operational demo data</h2></div><span class="side-card-icon danger-icon"><i class="bi bi-database-x"></i></span></div>
+    <p class="developer-help">Use this only when you are ready to remove all testing data and start with an empty business workspace. It removes all operational records across every module, including companies, quotations, invoices, receipts, jobs, AMC, assets, inventory, suppliers, purchase orders, documents, tasks and notifications.</p>
+    <div class="developer-preserve-box"><i class="bi bi-shield-check"></i><div><strong>What will be preserved</strong><span>Your Platform Owner account, {{ user_count }} non-owner workspace accounts by default (unless you tick the optional removal box), database schema, application settings, migration records and Developer Audit Log.</span></div></div>
+    <form method="post" action="{{ url_for('developer_reset_workspace') }}" id="developerResetForm" class="developer-reset-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="form-label" for="reset_confirmation_phrase">Type this exact phrase</label>
+      <input class="form-control" id="reset_confirmation_phrase" name="confirmation_phrase" required autocomplete="off" placeholder="RESET ALL OPERATIONAL DATA">
+      <label class="form-label mt-3" for="reset_reason">Reason for full reset</label>
+      <textarea class="form-control" id="reset_reason" name="reason" rows="2" minlength="12" maxlength="500" required placeholder="e.g. Remove demonstration records before client handover"></textarea>
+      <div class="form-check developer-account-reset-check">
+        <input class="form-check-input" type="checkbox" value="yes" id="delete_non_owner_users" name="delete_non_owner_users">
+        <label class="form-check-label" for="delete_non_owner_users"><strong>Also permanently delete all non-owner user accounts</strong><small>This removes demo staff logins. Your Platform Owner account is always preserved.</small></label>
+      </div>
+      <label class="form-label mt-3" for="reset_owner_password">Platform Owner password</label>
+      <input class="form-control" id="reset_owner_password" name="owner_password" type="password" required autocomplete="current-password" placeholder="Confirm with your current password">
+      <button class="btn btn-danger w-100 mt-4" type="submit"><i class="bi bi-exclamation-octagon"></i> Reset entire operational workspace</button>
+    </form>
+  </section>
+</div>
+
+<section class="panel developer-audit-panel">
+  <div class="panel-heading"><div><div class="section-kicker">ACCOUNTABILITY</div><h2>Developer audit log</h2></div><span class="side-card-icon"><i class="bi bi-journal-text"></i></span></div>
+  {% if audit_logs %}
+    <div class="table-responsive"><table class="table app-table align-middle"><thead><tr><th>Date & time</th><th>Action</th><th>Record</th><th>Performed by</th><th>Reason</th></tr></thead><tbody>
+      {% for log in audit_logs %}<tr><td>{{ log.created_at.strftime('%d %b %Y · %H:%M') }}</td><td><span class="status-pill status-{{ 'danger' if log.action in ['delete_record','reset_workspace'] else 'neutral' }}">{{ log.action.replace('_',' ').title() }}</span></td><td>{{ log.entity or '—' }}{% if log.record_reference %}<small class="d-block text-muted">{{ log.record_reference }}</small>{% endif %}</td><td>{{ log.actor_name }}</td><td>{{ log.reason }}</td></tr>{% endfor %}
+    </tbody></table></div>
+  {% else %}<div class="empty-inline"><strong>No developer cleanup actions recorded</strong><span>Actions performed from this page will appear here.</span></div>{% endif %}
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+  const chooser = document.getElementById('record_key');
+  const confirmation = document.getElementById('confirm_value');
+  const note = document.getElementById('developerSelectedNote');
+  if (chooser && confirmation && note) {
+    chooser.addEventListener('change', () => {
+      const option = chooser.selectedOptions[0];
+      const expected = option?.dataset?.confirmValue || '';
+      confirmation.value = '';
+      confirmation.placeholder = expected ? `Type exactly: ${expected}` : 'Exact company name / quotation / invoice reference';
+      note.textContent = expected ? `Confirmation required: ${expected}` : 'Choose a record to see the exact confirmation text required.';
+    });
+  }
+  const deleteForm = document.getElementById('developerDeleteForm');
+  if (deleteForm) deleteForm.addEventListener('submit', (event) => {
+    if (!window.confirm('Permanently delete this selected record and any dependent records described on this page?')) event.preventDefault();
+  });
+  const resetForm = document.getElementById('developerResetForm');
+  if (resetForm) resetForm.addEventListener('submit', (event) => {
+    if (!window.confirm('FINAL WARNING: This will permanently remove ALL operational workspace records. Only the Platform Owner account and system settings will remain. Continue?')) event.preventDefault();
+  });
+})();
+</script>
+{% endblock %}

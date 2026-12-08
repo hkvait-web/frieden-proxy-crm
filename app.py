@@ -8,33 +8,40 @@ import time
 import html
 import json
 import mimetypes
+import subprocess
+import tempfile
+import zipfile
+import platform
+import traceback
 from email.utils import parseaddr
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, time as datetime_time
 from decimal import Decimal, InvalidOperation
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, unquote
 from zoneinfo import ZoneInfo
 from functools import wraps
 from types import SimpleNamespace
 
 from flask import (
     Flask, abort, flash, jsonify, make_response, redirect, render_template, request,
-    session, url_for, send_file,
+    session, url_for, send_file, current_app, after_this_request,
 )
 from flask_login import (
     LoginManager, UserMixin, current_user, login_required, login_user, logout_user,
 )
 from flask_sqlalchemy import SQLAlchemy
 from flask_wtf.csrf import CSRFProtect
-from sqlalchemy import and_, or_, func, inspect, text
+from sqlalchemy import and_, or_, func, inspect, text, select, delete
 from sqlalchemy.orm import load_only
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 from werkzeug.middleware.proxy_fix import ProxyFix
+from werkzeug.exceptions import HTTPException
+from backup_utils import export_database
 
 from relationship_engine import (assess_relationship, FOLLOW_UP_QUOTATION_STATUSES, relationship_mix_chart)
 from permissions import (ROLE_LABELS, GRANTABLE_BY_MANAGEMENT, extra_permissions_for, has_permission, permissions_for, roles_for_user)
-from operations import calculate_discount, invoice_balance, invoice_total_paid, money, add_calendar_months, next_service_date, stock_balance_after, weighted_average_cost, project_profitability
+from operations import calculate_discount, invoice_balance, invoice_total_paid, money, add_calendar_months, next_service_date, stock_balance_after, weighted_average_cost, project_profitability, month_period_bounds
 
 
 db = SQLAlchemy()
@@ -66,6 +73,74 @@ def local_today():
         return datetime.now(ZoneInfo(timezone_name)).date()
     except Exception:
         return datetime.utcnow().date()
+
+
+def _request_ip():
+    # ProxyFix trusts exactly one platform proxy hop; do not prefer X-Real-IP,
+    # which is user-supplied on some proxy configurations.
+    return (request.remote_addr or "unknown")[:64]
+
+
+def record_auth_event(user=None, event_type="event", email=None, detail=None):
+    try:
+        db.session.add(AuthEvent(
+            user_id=getattr(user, "id", None), email=(email or getattr(user, "email", None) or "")[:180] or None,
+            event_type=str(event_type)[:48], ip_address=_request_ip(),
+            user_agent=(request.user_agent.string or "")[:300], detail=(detail or "")[:300] or None,
+        ))
+    except Exception:
+        current_app.logger.exception("Failed to queue an authentication event.")
+
+
+def record_financial_audit(actor, action, entity_type, entity_id=None, reference=None,
+                           amount=None, currency=None, reason=None, details=None):
+    db.session.add(FinancialAuditLog(
+        actor_user_id=getattr(actor, "id", None), actor_name=(getattr(actor, "full_name", None) or "System")[:120],
+        action=str(action)[:48], entity_type=str(entity_type)[:32], entity_id=entity_id,
+        reference=(reference or "")[:140] or None, amount=amount, currency=(currency or "")[:3] or None,
+        reason=(reason or "")[:500] or None,
+        details_json=json.dumps(details or {}, ensure_ascii=False, default=str)[:12000],
+    ))
+
+
+def company_settings():
+    settings = db.session.get(CompanySettings, 1)
+    if settings is None:
+        settings = CompanySettings(id=1)
+        db.session.add(settings)
+        db.session.flush()
+    return settings
+
+
+DOCUMENT_COMPANY_FIELDS = (
+    "legal_name", "trading_name", "address", "registration_number", "phone", "email", "website",
+    "bank_name", "bank_branch", "bank_account_name", "bank_account_number", "default_currency",
+    "quotation_validity_days", "quotation_warranty_text", "quotation_validity_text",
+    "quotation_payment_terms", "invoice_terms", "document_footer", "authorized_signatory",
+)
+
+
+def make_company_document_snapshot():
+    """Freeze document issuer identity/terms when a quotation or invoice is created."""
+    settings = company_settings()
+    payload = {field: getattr(settings, field, None) for field in DOCUMENT_COMPANY_FIELDS}
+    return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+def document_company_settings(document):
+    """Return the issuer settings frozen on a document, with legacy fallback."""
+    raw = getattr(document, "company_snapshot_json", None)
+    if raw:
+        try:
+            saved = json.loads(raw)
+            if isinstance(saved, dict):
+                current = company_settings()
+                values = {field: getattr(current, field, None) for field in DOCUMENT_COMPANY_FIELDS}
+                values.update({key: value for key, value in saved.items() if key in DOCUMENT_COMPANY_FIELDS})
+                return SimpleNamespace(**values)
+        except (TypeError, ValueError):
+            current_app.logger.warning("Invalid company snapshot on document %s; using current settings.", getattr(document, "id", "unknown"))
+    return company_settings()
 
 
 class User(UserMixin, db.Model):
@@ -218,6 +293,7 @@ class Quotation(db.Model):
     customer_email_snapshot = db.Column(db.String(180))
     customer_phone_snapshot = db.Column(db.String(60))
     customer_address_snapshot = db.Column(db.Text)
+    company_snapshot_json = db.Column(db.Text)
     prepared_by_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
     approved_by_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
     prepared_by_name = db.Column(db.String(120))
@@ -300,6 +376,7 @@ class Invoice(db.Model):
     payment_branch = db.Column(db.String(140))
     payment_account_name = db.Column(db.String(180))
     payment_account_number = db.Column(db.String(100))
+    company_snapshot_json = db.Column(db.Text)
     status = db.Column(db.String(24), nullable=False, default="Draft", index=True)
     notes = db.Column(db.Text)
     created_by_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
@@ -319,16 +396,24 @@ class Invoice(db.Model):
         # Advances are represented in the receipt ledger on new invoices; keep
         # this property for additional payments only so the PDF does not double count.
         return sum((Decimal(str(item.amount or 0)) for item in self.payments
-                    if getattr(item, "payment_type", "Payment") != "Advance"), Decimal("0.00"))
+                    if getattr(item, "payment_type", "Payment") != "Advance" and not getattr(item, "is_reversed", False)), Decimal("0.00"))
 
     @property
     def total_advance_receipts(self):
         return sum((Decimal(str(item.amount or 0)) for item in self.payments
-                    if getattr(item, "payment_type", "Payment") == "Advance"), Decimal("0.00"))
+                    if getattr(item, "payment_type", "Payment") == "Advance" and not getattr(item, "is_reversed", False)), Decimal("0.00"))
+
+    @property
+    def total_advance_paid(self):
+        has_advance_ledger = any(getattr(item, "payment_type", "Payment") == "Advance" for item in self.payments)
+        return self.total_advance_receipts if has_advance_ledger else Decimal(str(self.advance_payment or 0))
 
     @property
     def total_paid(self):
-        return invoice_total_paid(self.advance_payment or 0, self.total_recorded_payments, self.total_advance_receipts)
+        # When an advance receipt exists, its non-reversed total is authoritative.
+        # Fall back to the legacy invoice field only for pre-ledger records that
+        # have never had an Advance receipt row.
+        return (self.total_advance_paid + self.total_recorded_payments).quantize(Decimal("0.01"))
 
     @property
     def net_total(self):
@@ -368,8 +453,13 @@ class Payment(db.Model):
     receipt_ref = db.Column(db.String(100), unique=True, index=True)
     recorded_by_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
     recorded_by_name = db.Column(db.String(120))
+    is_reversed = db.Column(db.Boolean, nullable=False, default=False, index=True)
+    reversed_at = db.Column(db.DateTime)
+    reversed_by_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
+    reversal_reason = db.Column(db.String(500))
+    reversed_by = db.relationship("User", foreign_keys=[reversed_by_id])
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
-    recorded_by = db.relationship("User")
+    recorded_by = db.relationship("User", foreign_keys=[recorded_by_id])
 
 
 class JobTask(db.Model):
@@ -709,6 +799,100 @@ class AppMigration(db.Model):
     applied_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
+class DeveloperAuditLog(db.Model):
+    """Immutable log of Platform Owner data-cleanup actions."""
+    id = db.Column(db.Integer, primary_key=True)
+    actor_user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"), nullable=True, index=True)
+    actor_name = db.Column(db.String(120), nullable=False)
+    action = db.Column(db.String(40), nullable=False, index=True)
+    entity = db.Column(db.String(60))
+    record_reference = db.Column(db.String(240))
+    reason = db.Column(db.String(500), nullable=False)
+    details_json = db.Column(db.Text, nullable=False, default="{}")
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+    actor = db.relationship("User", foreign_keys=[actor_user_id])
+
+
+class AuthEvent(db.Model):
+    """Security event history; never stores credentials or OTP values."""
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"), nullable=True, index=True)
+    email = db.Column(db.String(180), index=True)
+    event_type = db.Column(db.String(48), nullable=False, index=True)
+    ip_address = db.Column(db.String(64))
+    user_agent = db.Column(db.String(300))
+    detail = db.Column(db.String(300))
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+    user = db.relationship("User")
+
+
+class FinancialAuditLog(db.Model):
+    """Append-only financial activity log. Corrections are recorded, not erased."""
+    id = db.Column(db.Integer, primary_key=True)
+    actor_user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"), nullable=True, index=True)
+    actor_name = db.Column(db.String(120), nullable=False)
+    action = db.Column(db.String(48), nullable=False, index=True)
+    entity_type = db.Column(db.String(32), nullable=False, index=True)
+    entity_id = db.Column(db.Integer, nullable=True, index=True)
+    reference = db.Column(db.String(140))
+    amount = db.Column(db.Numeric(14, 2))
+    currency = db.Column(db.String(3))
+    reason = db.Column(db.String(500))
+    details_json = db.Column(db.Text, nullable=False, default="{}")
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+    actor = db.relationship("User")
+
+
+class CompanySettings(db.Model):
+    """Singleton company identity, document defaults and bank details."""
+    id = db.Column(db.Integer, primary_key=True)
+    legal_name = db.Column(db.String(180), nullable=False, default="FRIEDEN PROXY (PVT) LTD")
+    trading_name = db.Column(db.String(180), default="FRIEDEN PROXY")
+    address = db.Column(db.Text, default="No. 54/B, Ihala Bomiriya, Kaduwela")
+    registration_number = db.Column(db.String(80), default="PV 00381054")
+    phone = db.Column(db.String(80))
+    email = db.Column(db.String(180), default="info@friedenproxy.com")
+    website = db.Column(db.String(240), default="friedenproxy.com")
+    bank_name = db.Column(db.String(140))
+    bank_branch = db.Column(db.String(140))
+    bank_account_name = db.Column(db.String(180))
+    bank_account_number = db.Column(db.String(100))
+    default_currency = db.Column(db.String(3), nullable=False, default="LKR")
+    quotation_validity_days = db.Column(db.Integer, nullable=False, default=30)
+    quotation_warranty_text = db.Column(db.Text, default="Two Year Warranty for All Equipment Supplied")
+    quotation_validity_text = db.Column(db.Text)
+    quotation_payment_terms = db.Column(db.Text, default="Payment Terms: As agreed")
+    invoice_terms = db.Column(db.Text)
+    document_footer = db.Column(db.String(300), default="SECURE. CONNECT. EVOLVE.")
+    authorized_signatory = db.Column(db.String(140), default="Dimuthu Sandaruwan")
+    updated_by_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    updated_by = db.relationship("User")
+
+
+class SystemEvent(db.Model):
+    """Sanitised application warnings/errors for owner diagnostics."""
+    id = db.Column(db.Integer, primary_key=True)
+    level = db.Column(db.String(16), nullable=False, default="ERROR", index=True)
+    component = db.Column(db.String(80), nullable=False, default="application")
+    summary = db.Column(db.String(300), nullable=False)
+    endpoint = db.Column(db.String(120))
+    status_code = db.Column(db.Integer)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+
+class BackupEvent(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    actor_user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    actor_name = db.Column(db.String(120), nullable=False)
+    backup_type = db.Column(db.String(32), nullable=False)
+    filename = db.Column(db.String(180), nullable=False)
+    size_bytes = db.Column(db.Integer, nullable=False, default=0)
+    outcome = db.Column(db.String(20), nullable=False, default="success")
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+    actor = db.relationship("User")
+
+
 class ClientStatusHistory(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     client_id = db.Column(db.Integer, db.ForeignKey("client.id"), nullable=False, index=True)
@@ -718,6 +902,351 @@ class ClientStatusHistory(db.Model):
     changed_by_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
     changed_by = db.relationship("User")
+
+
+def _quotation_family_ids(root_id):
+    """Return a quotation and all descendant revisions, without loops."""
+    found = {int(root_id)}
+    frontier = {int(root_id)}
+    while frontier:
+        children = {
+            row[0] for row in db.session.query(Quotation.id)
+            .filter(Quotation.revision_of_id.in_(frontier)).all()
+        }
+        new_ids = children - found
+        found.update(new_ids)
+        frontier = new_ids
+    return sorted(found)
+
+
+def _delete_quotation_family(root_id):
+    quote_ids = _quotation_family_ids(root_id)
+    if not quote_ids:
+        return 0
+    # Keep downstream business records; simply remove their quotation link.
+    Invoice.query.filter(Invoice.quotation_id.in_(quote_ids)).update(
+        {Invoice.quotation_id: None}, synchronize_session=False
+    )
+    Project.query.filter(Project.quotation_id.in_(quote_ids)).update(
+        {Project.quotation_id: None}, synchronize_session=False
+    )
+    DocumentRecord.query.filter(DocumentRecord.quotation_id.in_(quote_ids)).update(
+        {DocumentRecord.quotation_id: None}, synchronize_session=False
+    )
+    # Break self-references before deleting a revision family in bulk.
+    Quotation.query.filter(Quotation.id.in_(quote_ids)).update(
+        {Quotation.revision_of_id: None}, synchronize_session=False
+    )
+    QuotationItem.query.filter(QuotationItem.quotation_id.in_(quote_ids)).delete(synchronize_session=False)
+    QuotationStatusHistory.query.filter(QuotationStatusHistory.quotation_id.in_(quote_ids)).delete(synchronize_session=False)
+    QuotationEmailLog.query.filter(QuotationEmailLog.quotation_id.in_(quote_ids)).delete(synchronize_session=False)
+    Quotation.query.filter(Quotation.id.in_(quote_ids)).delete(synchronize_session=False)
+    return len(quote_ids)
+
+
+def _delete_invoice_record(invoice):
+    invoice_id = invoice.id
+    # Keep the central document library intact, but remove the deleted invoice link.
+    DocumentRecord.query.filter_by(invoice_id=invoice_id).update(
+        {DocumentRecord.invoice_id: None}, synchronize_session=False
+    )
+    Payment.query.filter_by(invoice_id=invoice_id).delete(synchronize_session=False)
+    InvoiceItem.query.filter_by(invoice_id=invoice_id).delete(synchronize_session=False)
+    InvoiceStatusHistory.query.filter_by(invoice_id=invoice_id).delete(synchronize_session=False)
+    Invoice.query.filter_by(id=invoice_id).delete(synchronize_session=False)
+
+
+def _delete_project_record(project):
+    project_id = project.id
+    # Preserve independent records while removing their link to this job.
+    DocumentRecord.query.filter_by(project_id=project_id).update(
+        {DocumentRecord.project_id: None}, synchronize_session=False
+    )
+    WorkTask.query.filter_by(project_id=project_id).update(
+        {WorkTask.project_id: None}, synchronize_session=False
+    )
+    ServiceContract.query.filter_by(project_id=project_id).update(
+        {ServiceContract.project_id: None}, synchronize_session=False
+    )
+    AssetDevice.query.filter_by(project_id=project_id).update(
+        {AssetDevice.project_id: None}, synchronize_session=False
+    )
+    PurchaseOrder.query.filter_by(project_id=project_id).update(
+        {PurchaseOrder.project_id: None}, synchronize_session=False
+    )
+    StockMovement.query.filter_by(project_id=project_id).update(
+        {StockMovement.project_id: None}, synchronize_session=False
+    )
+    ProjectCost.query.filter_by(project_id=project_id).delete(synchronize_session=False)
+    JobTask.query.filter_by(project_id=project_id).delete(synchronize_session=False)
+    ProjectUpdate.query.filter_by(project_id=project_id).delete(synchronize_session=False)
+    Project.query.filter_by(id=project_id).delete(synchronize_session=False)
+
+
+def _delete_service_contract_record(contract):
+    contract_id = contract.id
+    ServiceVisit.query.filter_by(contract_id=contract_id).delete(synchronize_session=False)
+    AssetDevice.query.filter_by(contract_id=contract_id).update(
+        {AssetDevice.contract_id: None}, synchronize_session=False
+    )
+    DocumentRecord.query.filter_by(contract_id=contract_id).update(
+        {DocumentRecord.contract_id: None}, synchronize_session=False
+    )
+    ServiceContract.query.filter_by(id=contract_id).delete(synchronize_session=False)
+
+
+def _delete_asset_record(asset):
+    asset_id = asset.id
+    ServiceVisit.query.filter_by(asset_id=asset_id).update(
+        {ServiceVisit.asset_id: None}, synchronize_session=False
+    )
+    DocumentRecord.query.filter_by(asset_id=asset_id).update(
+        {DocumentRecord.asset_id: None}, synchronize_session=False
+    )
+    AssetDevice.query.filter_by(id=asset_id).delete(synchronize_session=False)
+
+
+def _delete_purchase_order_record(order):
+    order_id = order.id
+    # Received stock movements are physical ledger entries; preserve them but
+    # detach their purchase-order references before deleting the order.
+    item_ids = [row[0] for row in db.session.query(PurchaseOrderItem.id).filter_by(purchase_order_id=order_id).all()]
+    StockMovement.query.filter_by(purchase_order_id=order_id).update(
+        {StockMovement.purchase_order_id: None, StockMovement.purchase_order_item_id: None},
+        synchronize_session=False,
+    )
+    if item_ids:
+        StockMovement.query.filter(StockMovement.purchase_order_item_id.in_(item_ids)).update(
+            {StockMovement.purchase_order_item_id: None}, synchronize_session=False
+        )
+    PurchaseOrderItem.query.filter_by(purchase_order_id=order_id).delete(synchronize_session=False)
+    PurchaseOrder.query.filter_by(id=order_id).delete(synchronize_session=False)
+
+
+def _delete_supplier_record(supplier):
+    supplier_id = supplier.id
+    # Supplier is required on purchase orders; remove those orders explicitly.
+    for order in PurchaseOrder.query.filter_by(supplier_id=supplier_id).all():
+        _delete_purchase_order_record(order)
+    StockMovement.query.filter_by(supplier_id=supplier_id).update(
+        {StockMovement.supplier_id: None}, synchronize_session=False
+    )
+    Supplier.query.filter_by(id=supplier_id).delete(synchronize_session=False)
+
+
+def _delete_inventory_item_record(item):
+    item_id = item.id
+    movement_ids = [row[0] for row in db.session.query(StockMovement.id).filter_by(item_id=item_id).all()]
+    if movement_ids:
+        ProjectCost.query.filter(ProjectCost.stock_movement_id.in_(movement_ids)).delete(synchronize_session=False)
+        StockMovement.query.filter(StockMovement.id.in_(movement_ids)).delete(synchronize_session=False)
+    # Remove purchase-order lines for this demo item; the parent orders remain.
+    PurchaseOrderItem.query.filter_by(item_id=item_id).delete(synchronize_session=False)
+    InventoryItem.query.filter_by(id=item_id).delete(synchronize_session=False)
+
+
+def _delete_client_record(client):
+    """Remove a demo company and all dependent CRM/finance/job/service records.
+
+    Purchasing and stock movements are retained as business ledger records but
+    detached from the deleted project/company so stock is not silently restored.
+    """
+    client_id = client.id
+    project_ids = [row[0] for row in db.session.query(Project.id).filter_by(client_id=client_id).all()]
+    quotation_root_ids = [row[0] for row in db.session.query(Quotation.id).filter_by(client_id=client_id).all()]
+    invoice_ids = [row[0] for row in db.session.query(Invoice.id).filter_by(client_id=client_id).all()]
+    contract_ids = [row[0] for row in db.session.query(ServiceContract.id).filter_by(client_id=client_id).all()]
+    asset_ids = [row[0] for row in db.session.query(AssetDevice.id).filter_by(client_id=client_id).all()]
+    quotation_ids = set()
+    for root_id in quotation_root_ids:
+        quotation_ids.update(_quotation_family_ids(root_id))
+
+    doc_filters = [DocumentRecord.client_id == client_id]
+    for column, ids in (
+        (DocumentRecord.project_id, project_ids), (DocumentRecord.quotation_id, sorted(quotation_ids)),
+        (DocumentRecord.invoice_id, invoice_ids), (DocumentRecord.contract_id, contract_ids),
+        (DocumentRecord.asset_id, asset_ids),
+    ):
+        if ids:
+            doc_filters.append(column.in_(ids))
+    DocumentRecord.query.filter(or_(*doc_filters)).delete(synchronize_session=False)
+
+    work_filters = [WorkTask.client_id == client_id]
+    if project_ids:
+        work_filters.append(WorkTask.project_id.in_(project_ids))
+    WorkTask.query.filter(or_(*work_filters)).delete(synchronize_session=False)
+
+    visit_filters = [ServiceVisit.client_id == client_id]
+    if contract_ids:
+        visit_filters.append(ServiceVisit.contract_id.in_(contract_ids))
+    if asset_ids:
+        visit_filters.append(ServiceVisit.asset_id.in_(asset_ids))
+    ServiceVisit.query.filter(or_(*visit_filters)).delete(synchronize_session=False)
+
+    if project_ids:
+        # Preserve any cross-linked service/asset/purchasing records while detaching
+        # their project reference before the customer job is removed.
+        ServiceContract.query.filter(ServiceContract.project_id.in_(project_ids)).update(
+            {ServiceContract.project_id: None}, synchronize_session=False
+        )
+        AssetDevice.query.filter(AssetDevice.project_id.in_(project_ids)).update(
+            {AssetDevice.project_id: None}, synchronize_session=False
+        )
+        StockMovement.query.filter(StockMovement.project_id.in_(project_ids)).update(
+            {StockMovement.project_id: None}, synchronize_session=False
+        )
+        PurchaseOrder.query.filter(PurchaseOrder.project_id.in_(project_ids)).update(
+            {PurchaseOrder.project_id: None}, synchronize_session=False
+        )
+        ProjectCost.query.filter(ProjectCost.project_id.in_(project_ids)).delete(synchronize_session=False)
+        JobTask.query.filter(JobTask.project_id.in_(project_ids)).delete(synchronize_session=False)
+        ProjectUpdate.query.filter(ProjectUpdate.project_id.in_(project_ids)).delete(synchronize_session=False)
+
+    if asset_ids:
+        AssetDevice.query.filter(AssetDevice.id.in_(asset_ids)).delete(synchronize_session=False)
+    if contract_ids:
+        ServiceContract.query.filter(ServiceContract.id.in_(contract_ids)).delete(synchronize_session=False)
+
+    if invoice_ids:
+        DocumentRecord.query.filter(DocumentRecord.invoice_id.in_(invoice_ids)).update(
+            {DocumentRecord.invoice_id: None}, synchronize_session=False
+        )
+        Payment.query.filter(Payment.invoice_id.in_(invoice_ids)).delete(synchronize_session=False)
+        InvoiceItem.query.filter(InvoiceItem.invoice_id.in_(invoice_ids)).delete(synchronize_session=False)
+        InvoiceStatusHistory.query.filter(InvoiceStatusHistory.invoice_id.in_(invoice_ids)).delete(synchronize_session=False)
+        Invoice.query.filter(Invoice.id.in_(invoice_ids)).delete(synchronize_session=False)
+
+    if project_ids:
+        Project.query.filter(Project.id.in_(project_ids)).delete(synchronize_session=False)
+    if quotation_ids:
+        # Preserve any cross-linked invoices/projects by clearing only their quote link.
+        Invoice.query.filter(Invoice.quotation_id.in_(sorted(quotation_ids))).update(
+            {Invoice.quotation_id: None}, synchronize_session=False
+        )
+        Project.query.filter(Project.quotation_id.in_(sorted(quotation_ids))).update(
+            {Project.quotation_id: None}, synchronize_session=False
+        )
+        # The client and its quotation family are being removed together.
+        Quotation.query.filter(Quotation.id.in_(sorted(quotation_ids))).update(
+            {Quotation.revision_of_id: None}, synchronize_session=False
+        )
+        QuotationItem.query.filter(QuotationItem.quotation_id.in_(sorted(quotation_ids))).delete(synchronize_session=False)
+        QuotationStatusHistory.query.filter(QuotationStatusHistory.quotation_id.in_(sorted(quotation_ids))).delete(synchronize_session=False)
+        QuotationEmailLog.query.filter(QuotationEmailLog.quotation_id.in_(sorted(quotation_ids))).delete(synchronize_session=False)
+        Quotation.query.filter(Quotation.id.in_(sorted(quotation_ids))).delete(synchronize_session=False)
+
+    Meeting.query.filter_by(client_id=client_id).delete(synchronize_session=False)
+    ClientStatusHistory.query.filter_by(client_id=client_id).delete(synchronize_session=False)
+    Client.query.filter_by(id=client_id).delete(synchronize_session=False)
+
+
+def _delete_developer_record(entity, record):
+    """Dispatch a selective cleanup for an explicitly selected record."""
+    if entity == "client":
+        _delete_client_record(record)
+    elif entity == "quotation":
+        _delete_quotation_family(record.id)
+    elif entity == "invoice":
+        _delete_invoice_record(record)
+    elif entity == "project":
+        _delete_project_record(record)
+    elif entity == "payment":
+        invoice = db.session.get(Invoice, record.invoice_id)
+        if invoice is None:
+            db.session.delete(record)
+            return
+        old_status = invoice.status
+        if record.payment_type == "Advance":
+            invoice.advance_payment = max(
+                Decimal("0.00"), Decimal(str(invoice.advance_payment or 0)) - Decimal(str(record.amount or 0))
+            )
+        db.session.delete(record)
+        db.session.flush()
+        db.session.expire(invoice, ["payments"])
+        paid = Decimal(str(invoice.total_paid or 0))
+        net_total = Decimal(str(invoice.net_total or 0))
+        invoice.balance_due = max(Decimal("0.00"), net_total - paid)
+        if invoice.status not in {"Draft", "Cancelled"}:
+            invoice.status = "Paid" if invoice.balance_due == 0 else ("Partially Paid" if paid > 0 else "Issued")
+        if invoice.status != old_status:
+            db.session.add(InvoiceStatusHistory(
+                invoice_id=invoice.id, from_status=old_status, to_status=invoice.status,
+                note=f"A receipt was removed by the Platform Owner during demo-data cleanup.",
+                changed_by_id=None,
+            ))
+    elif entity == "service_contract":
+        _delete_service_contract_record(record)
+    elif entity == "service_visit":
+        ServiceVisit.query.filter_by(id=record.id).delete(synchronize_session=False)
+    elif entity == "asset":
+        _delete_asset_record(record)
+    elif entity == "inventory_item":
+        _delete_inventory_item_record(record)
+    elif entity == "supplier":
+        _delete_supplier_record(record)
+    elif entity == "purchase_order":
+        _delete_purchase_order_record(record)
+    elif entity == "document":
+        DocumentRecord.query.filter_by(id=record.id).delete(synchronize_session=False)
+    elif entity == "task":
+        WorkTask.query.filter_by(id=record.id).delete(synchronize_session=False)
+    else:
+        raise ValueError("This record type is not available for developer cleanup.")
+
+
+def _developer_record_confirmation(entity, record):
+    if entity == "client":
+        return record.company_name
+    if entity == "quotation":
+        return record.display_ref
+    if entity == "invoice":
+        return record.display_ref
+    if entity == "project":
+        return record.reference or record.job_sheet_no or record.project_name
+    if entity == "payment":
+        return record.receipt_ref or f"PAY-{record.id}"
+    if entity == "service_contract":
+        return record.contract_ref or record.title
+    if entity == "service_visit":
+        return f"VISIT-{record.id}"
+    if entity == "asset":
+        return record.asset_tag or f"{record.asset_type}-{record.id}"
+    if entity == "inventory_item":
+        return record.sku or record.name
+    if entity == "supplier":
+        return record.name
+    if entity == "purchase_order":
+        return record.order_ref or f"PO-{record.id}"
+    if entity == "document":
+        return record.original_filename
+    if entity == "task":
+        return record.title
+    return ""
+
+
+def _reset_operational_workspace(delete_non_owner_users=False):
+    """Delete operational/demo data in FK-safe order, preserving platform owner(s)."""
+    model_order = [
+        DocumentRecord, WorkTask, Notification, ServiceVisit, AssetDevice, ServiceContract,
+        ProjectCost, JobTask, ProjectUpdate, StockMovement, PurchaseOrderItem, PurchaseOrder,
+        InventoryItem, Supplier, Payment, InvoiceItem, InvoiceStatusHistory, Invoice,
+        QuotationItem, QuotationStatusHistory, QuotationEmailLog, Meeting, ClientStatusHistory,
+        Project, Quotation, Client,
+    ]
+    counts = {model.__name__: model.query.count() for model in model_order}
+    # Remove self-references before the quotation table is cleared.
+    Quotation.query.update({Quotation.revision_of_id: None}, synchronize_session=False)
+    for model in model_order:
+        model.query.delete(synchronize_session=False)
+    deleted_users = 0
+    if delete_non_owner_users:
+        UserPermissionHistory.query.delete(synchronize_session=False)
+        non_owner_users = User.query.filter(User.role != "owner").all()
+        deleted_users = len(non_owner_users)
+        for user in non_owner_users:
+            db.session.delete(user)
+    counts["NonOwnerUsers"] = deleted_users
+    return counts
 
 
 @login_manager.user_loader
@@ -1121,11 +1650,12 @@ def _fp_company_header_table(styles, logo_path, colors, Table, TableStyle, Image
     from reportlab.lib.units import mm
     def safe(text_value):
         return html.escape(str(text_value or ""))
-    logo = Image(logo_path, width=66*mm, height=31*mm, kind="proportional", hAlign="LEFT") if os.path.exists(logo_path) else Paragraph("<b>FRIEDEN PROXY</b>", styles["Normal"])
-    details = Paragraph(
-        "<font color='white'><b>FRIEDEN PROXY (PVT) LTD</b><br/>No: 54/B, Ihala Bomiriya, Kaduwela<br/>Reg. No: PV 00381054<br/>Web: friedenproxy.com<br/>Email: info@friedenproxy.com</font>",
-        styles["Normal"],
-    )
+    settings = company_settings()
+    logo = Image(logo_path, width=66*mm, height=31*mm, kind="proportional", hAlign="LEFT") if os.path.exists(logo_path) else Paragraph(f"<b>{html.escape(settings.trading_name or settings.legal_name)}</b>", styles["Normal"])
+    details_text = "<font color='white'><b>{}</b><br/>{}<br/>Reg. No: {}<br/>Web: {}<br/>Email: {}</font>".format(
+        html.escape(settings.legal_name or "FRIEDEN PROXY (PVT) LTD"), html.escape(settings.address or ""),
+        html.escape(settings.registration_number or ""), html.escape(settings.website or ""), html.escape(settings.email or ""))
+    details = Paragraph(details_text, styles["Normal"])
     header = Table([[logo, details]], colWidths=[94*mm, 82*mm], rowHeights=[31*mm])
     header.setStyle(TableStyle([
         ("BACKGROUND", (0,0), (-1,-1), colors.HexColor("#24282B")),
@@ -1155,10 +1685,11 @@ def build_quotation_pdf(quotation):
     from io import BytesIO
 
     buffer = BytesIO()
+    settings = document_company_settings(quotation)
     doc = SimpleDocTemplate(
         buffer, pagesize=A4, rightMargin=14*mm, leftMargin=14*mm,
         topMargin=8*mm, bottomMargin=12*mm,
-        title=f"Quotation {quotation.display_ref}", author="FRIEDEN PROXY (PVT) LTD",
+        title=f"Quotation {quotation.display_ref}", author=settings.legal_name or "FRIEDEN PROXY (PVT) LTD",
     )
     styles = getSampleStyleSheet()
     styles.add(ParagraphStyle(name="FPQCompany", parent=styles["Normal"], fontName="Helvetica-Bold", fontSize=12, leading=13.5, textColor=colors.HexColor("#F15B35")))
@@ -1185,12 +1716,12 @@ def build_quotation_pdf(quotation):
     header_logo_path = wordmark_path if os.path.exists(wordmark_path) else logo_path
     header_logo = Image(header_logo_path, width=55*mm, height=19*mm, kind="proportional", hAlign="RIGHT") if os.path.exists(header_logo_path) else p("FRIEDEN PROXY", "FPQCompany")
     company_block = [
-        p("FRIEDEN PROXY (PVT) LTD", "FPQCompany"),
+        p(settings.legal_name or "FRIEDEN PROXY (PVT) LTD", "FPQCompany"),
         p("Technology & Security Division", "FPQDivision"),
         p("Operation Office", "FPQHeaderSmall"),
-        p("No. 54/B, Ihala Bomiriya, Kaduwela", "FPQHeaderSmall"),
-        p("Reg. No: PV 00381054  |  friedenproxy.com", "FPQHeaderSmall"),
-        p("Email: info@friedenproxy.com", "FPQHeaderSmall"),
+        p(settings.address or "", "FPQHeaderSmall"),
+        p(f"Reg. No: {settings.registration_number or '—'}  |  {settings.website or ''}", "FPQHeaderSmall"),
+        p(f"Email: {settings.email or '—'}", "FPQHeaderSmall"),
     ]
     header = Table([[company_block, header_logo]], colWidths=[112*mm, 64*mm], rowHeights=[27*mm])
     header.setStyle(TableStyle([
@@ -1267,19 +1798,21 @@ def build_quotation_pdf(quotation):
     ]))
     story += [summary, Spacer(1, 2*mm)]
 
-    valid_text = quotation.valid_until.strftime("%d/%m/%Y") if quotation.valid_until else "14 days from the date of issue"
+    valid_text = quotation.valid_until.strftime("%d/%m/%Y") if quotation.valid_until else f"{settings.quotation_validity_days} days from the date of issue"
+    warranty_text = settings.quotation_warranty_text or "Two Year Warranty for All Equipment Supplied"
+    validity_line = settings.quotation_validity_text or f"* All prices and terms of this quotation are valid until {valid_text}."
     closing = [
-        p("* Two Year Warranty for All Equipment Supplied", "FPQSign"),
-        p(f"* All prices and terms of this quotation are valid until {valid_text}.", "FPQSign"),
+        p("* " + warranty_text, "FPQSign"),
+        p(validity_line.replace("{valid_until}", valid_text), "FPQSign"),
         p("* Kindly note the commencement of the project will begin upon receipt of the agreed advance payment and will be allocated the earliest date as per our work plan.", "FPQSign"),
-        p(f"* Payment Terms: {quotation.payment_terms or 'n/a'}", "FPQSign"),
+        p(f"* Payment Terms: {quotation.payment_terms or settings.quotation_payment_terms or 'n/a'}", "FPQSign"),
         Spacer(1, 1.5*mm),
-        p("FRIEDEN PROXY (PVT) LTD  |  friedenproxy.com  |  info@friedenproxy.com", "FPQSmall"),
+        p(f"{settings.legal_name}  |  {settings.website or ''}  |  {settings.email or ''}", "FPQSmall"),
         Spacer(1, 2*mm),
         p("Yours faithfully", "FPQSign"),
         p("........................................................................", "FPQSign"),
-        p("Dimuthu Sandaruwan", "FPQSign"),
-        p("FRIEDEN PROXY (PVT) LTD", "FPQSmall"),
+        p(settings.authorized_signatory or "Authorised Signatory", "FPQSign"),
+        p(settings.legal_name or "FRIEDEN PROXY (PVT) LTD", "FPQSmall"),
         Spacer(1, 2*mm),
         p("Assuring you of our best service and attention at all times..........", "FPQClosing"),
         Spacer(1, 1.5*mm),
@@ -1305,7 +1838,7 @@ def build_quotation_pdf(quotation):
         canvas.setStrokeColor(colors.HexColor("#E56B3F")); canvas.setLineWidth(.7)
         canvas.line(14*mm, 8*mm, A4[0]-14*mm, 8*mm)
         canvas.setFont("Helvetica", 6.7); canvas.setFillColor(colors.HexColor("#4B4038"))
-        canvas.drawCentredString(A4[0]/2, 4*mm, "FRIEDEN PROXY (PVT) LTD  |  friedenproxy.com  |  info@friedenproxy.com")
+        canvas.drawCentredString(A4[0]/2, 4*mm, f"{settings.legal_name}  |  {settings.website or ''}  |  {settings.email or ''}")
         canvas.restoreState()
 
     doc.build(story, onFirstPage=page_background, onLaterPages=page_background)
@@ -1324,10 +1857,11 @@ def build_invoice_pdf(invoice):
     from io import BytesIO
 
     buffer = BytesIO()
+    settings = document_company_settings(invoice)
     doc = SimpleDocTemplate(
         buffer, pagesize=A4, rightMargin=14*mm, leftMargin=14*mm,
         topMargin=10*mm, bottomMargin=12*mm,
-        title=f"Invoice {invoice.display_ref}", author="FRIEDEN PROXY (PVT) LTD",
+        title=f"Invoice {invoice.display_ref}", author=settings.legal_name or "FRIEDEN PROXY (PVT) LTD",
     )
     styles = getSampleStyleSheet()
     styles.add(ParagraphStyle(name="FPIHead", parent=styles["Normal"], fontName="Helvetica-Bold", fontSize=16, leading=18, textColor=colors.HexColor("#222222")))
@@ -1346,7 +1880,10 @@ def build_invoice_pdf(invoice):
     logo_path = os.path.join(os.path.dirname(__file__), "static", "frieden_proxy_logo.png")
     header_logo = Image(logo_path, width=63*mm, height=29.5*mm, kind="proportional", hAlign="LEFT") if os.path.exists(logo_path) else p("FRIEDEN PROXY")
     company_block = Paragraph(
-        "<font color='white'><b>FRIEDEN PROXY (PVT) LTD</b><br/>No: 54/B, Ihala Bomiriya, Kaduwela<br/>Reg. No: PV 00381054<br/>Web: friedenproxy.com<br/>Email: info@friedenproxy.com</font>",
+        "<font color='white'><b>{}</b><br/>{}<br/>Reg. No: {}<br/>Web: {}<br/>Email: {}</font>".format(
+            html.escape(settings.legal_name or "FRIEDEN PROXY (PVT) LTD"),
+            html.escape(settings.address or ""), html.escape(settings.registration_number or "—"),
+            html.escape(settings.website or ""), html.escape(settings.email or "—")),
         styles["FPIBody"],
     )
     head = Table([[header_logo, company_block]], colWidths=[104*mm, 78*mm], rowHeights=[31*mm])
@@ -1422,7 +1959,7 @@ def build_invoice_pdf(invoice):
     summary_rows = [
         [p("Subtotal", "FPIBody"), p(f"{Decimal(str(invoice.subtotal or 0)):,.2f}", "FPIRight")],
         [p(discount_label, "FPIBody"), p(f"{Decimal(str(invoice.discount_amount or 0)):,.2f}", "FPIRight")],
-        [p("Advance payment", "FPIBody"), p(f"{Decimal(str(invoice.advance_payment or 0)):,.2f}", "FPIRight")],
+        [p("Advance payment", "FPIBody"), p(f"{Decimal(str(invoice.total_advance_paid or 0)):,.2f}", "FPIRight")],
     ]
     additional_payments = Decimal(str(getattr(invoice, "total_recorded_payments", 0) or 0))
     if additional_payments > 0:
@@ -1454,14 +1991,14 @@ def build_invoice_pdf(invoice):
         ("TOPPADDING", (0,0), (-1,-1), 4), ("BOTTOMPADDING", (0,0), (-1,-1), 4),
     ]))
     story += [payment, Spacer(1, 6*mm)]
-    sign = Table([[p("Customer", "FPIBody"), p("Dimuthu Sandaruwan  |  FRIEDEN PROXY (PVT) LTD", "FPIBody")]], colWidths=[91*mm, 91*mm])
+    sign = Table([[p("Customer", "FPIBody"), p(f"{settings.authorized_signatory or 'Authorised Signatory'}  |  {settings.legal_name or 'FRIEDEN PROXY (PVT) LTD'}", "FPIBody")]], colWidths=[91*mm, 91*mm])
     sign.setStyle(TableStyle([
         ("LINEABOVE", (0,0), (-1,0), 0.5, colors.HexColor("#AFAFAF")),
         ("ALIGN", (0,0), (-1,-1), "CENTER"),
         ("TOPPADDING", (0,0), (-1,-1), 3), ("BOTTOMPADDING", (0,0), (-1,-1), 3),
     ]))
     story += [sign, Spacer(1, 3*mm), p("Terms and conditions", "FPIBold")]
-    terms = [
+    terms = [line.strip() for line in (settings.invoice_terms or "").splitlines() if line.strip()] or [
         "1. Payment must be made within the agreed payment period stated on this invoice.",
         "2. All payments should be made to the designated bank account of FRIEDEN PROXY (PVT) LTD.",
         "3. Please mention the invoice number and project reference when making payments.",
@@ -1483,7 +2020,7 @@ def build_invoice_pdf(invoice):
         canvas.setStrokeColor(colors.HexColor("#E56B3F")); canvas.setLineWidth(.7)
         canvas.line(14*mm, 9*mm, A4[0]-14*mm, 9*mm)
         canvas.setFont("Helvetica-Bold", 6.8); canvas.setFillColor(colors.HexColor("#4E443E"))
-        canvas.drawCentredString(A4[0]/2, 5*mm, "FRIEDEN PROXY (PVT) LTD  |  friedenproxy.com  |  info@friedenproxy.com")
+        canvas.drawCentredString(A4[0]/2, 5*mm, f"{settings.legal_name}  |  {settings.website or ''}  |  {settings.email or ''}")
         canvas.restoreState()
     doc.build(story, onFirstPage=footer, onLaterPages=footer)
     buffer.seek(0)
@@ -1500,9 +2037,10 @@ def build_payment_receipt_pdf(payment):
     from io import BytesIO
 
     buffer = BytesIO()
+    settings = document_company_settings(payment.invoice)
     doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=16*mm, leftMargin=16*mm,
                             topMargin=14*mm, bottomMargin=16*mm,
-                            title=f"Payment receipt {payment.receipt_ref}", author="FRIEDEN PROXY (PVT) LTD")
+                            title=f"Payment receipt {payment.receipt_ref}", author=settings.legal_name or "FRIEDEN PROXY (PVT) LTD")
     styles = getSampleStyleSheet()
     styles.add(ParagraphStyle(name="FPRTitle", parent=styles["Title"], fontName="Helvetica-Bold", fontSize=20, textColor=colors.HexColor("#2F2721"), alignment=1))
     styles.add(ParagraphStyle(name="FPRBody", parent=styles["BodyText"], fontSize=10, leading=14, textColor=colors.HexColor("#3E342D")))
@@ -1515,7 +2053,9 @@ def build_payment_receipt_pdf(payment):
     static_dir=os.path.join(os.path.dirname(__file__),"static")
     logo_path=os.path.join(static_dir,"frieden_proxy_logo.png")
     logo=Image(logo_path,width=66*mm,height=30*mm,kind="proportional") if os.path.exists(logo_path) else para("FRIEDEN PROXY")
-    details=Paragraph("<b>FRIEDEN PROXY (PVT) LTD</b><br/>No. 54/B, Ihala Bomiriya, Kaduwela<br/>Reg. No: PV 00381054<br/>friedenproxy.com | info@friedenproxy.com", styles["FPRHeaderDetails"])
+    details=Paragraph("<b>{}</b><br/>{}<br/>Reg. No: {}<br/>{} | {}".format(
+        html.escape(settings.legal_name or "FRIEDEN PROXY (PVT) LTD"), html.escape(settings.address or ""),
+        html.escape(settings.registration_number or ""), html.escape(settings.website or ""), html.escape(settings.email or "")), styles["FPRHeaderDetails"])
     header=Table([[logo,details]],colWidths=[88*mm,88*mm],rowHeights=[31*mm])
     header.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,-1),colors.HexColor("#24282B")),("TEXTCOLOR",(1,0),(1,0),colors.white),("VALIGN",(0,0),(-1,-1),"MIDDLE"),("LEFTPADDING",(0,0),(-1,-1),6),("LINEBELOW",(0,0),(-1,-1),2,colors.HexColor("#EF5B32"))]))
     story += [header,Spacer(1,12*mm),para("PAYMENT RECEIPT","FPRTitle"),Spacer(1,4*mm),para(payment.receipt_ref,"FPRLabel"),Spacer(1,8*mm)]
@@ -1530,12 +2070,14 @@ def build_payment_receipt_pdf(payment):
         [para("Reference","FPRLabel"),para(payment.reference)],
         [para("Recorded By","FPRLabel"),para(payment.recorded_by_name)],
     ]
+    if payment.is_reversed:
+        rows.append([para("RECEIPT STATUS", "FPRLabel"), para("REVERSED · " + (payment.reversal_reason or "Reason not recorded"))])
     tbl=Table(rows,colWidths=[52*mm,124*mm])
     tbl.setStyle(TableStyle([("VALIGN",(0,0),(-1,-1),"MIDDLE"),("BACKGROUND",(0,0),(0,-1),colors.HexColor("#F7EBDD")),("GRID",(0,0),(-1,-1),.4,colors.HexColor("#D9C8B5")),("LEFTPADDING",(0,0),(-1,-1),8),("RIGHTPADDING",(0,0),(-1,-1),8),("TOPPADDING",(0,0),(-1,-1),9),("BOTTOMPADDING",(0,0),(-1,-1),9)]))
     story += [tbl,Spacer(1,12*mm)]
     amount=Table([[para("AMOUNT RECEIVED","FPRLabel"),Paragraph(f"<b>{html.escape(invoice.currency)} {Decimal(str(payment.amount)):,.2f}</b>",styles["FPRTitle"])]],colWidths=[70*mm,106*mm])
     amount.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,-1),colors.HexColor("#F8E7DA")),("BOX",(0,0),(-1,-1),.7,colors.HexColor("#E56B3F")),("VALIGN",(0,0),(-1,-1),"MIDDLE"),("LEFTPADDING",(0,0),(-1,-1),10),("TOPPADDING",(0,0),(-1,-1),12),("BOTTOMPADDING",(0,0),(-1,-1),12)]))
-    story += [amount,Spacer(1,8*mm),para(f"Outstanding invoice balance after this payment: {invoice.currency} {Decimal(str(invoice.balance_due or 0)):,.2f}","FPRBody"),Spacer(1,11*mm),para("Thank you for your business.","FPRLabel"),Spacer(1,7*mm),para("FRIEDEN PROXY (PVT) LTD | SECURE. CONNECT. EVOLVE.","FPRSmall")]
+    story += [amount,Spacer(1,8*mm),para(f"Outstanding invoice balance after this payment: {invoice.currency} {Decimal(str(invoice.balance_due or 0)):,.2f}","FPRBody"),Spacer(1,11*mm),para("Thank you for your business.","FPRLabel"),Spacer(1,7*mm),para(f"{settings.legal_name} | {settings.document_footer or 'SECURE. CONNECT. EVOLVE.'}","FPRSmall")]
     def background(canvas,_doc):
         canvas.saveState()
         bg=os.path.join(static_dir,"document-background.jpg")
@@ -1543,7 +2085,7 @@ def build_payment_receipt_pdf(payment):
         canvas.setStrokeColor(colors.HexColor("#E56B3F"));canvas.setLineWidth(.7)
         canvas.line(16*mm,9*mm,A4[0]-16*mm,9*mm)
         canvas.setFont("Helvetica",7);canvas.setFillColor(colors.HexColor("#6A5848"))
-        canvas.drawCentredString(A4[0]/2,5*mm,"FRIEDEN PROXY (PVT) LTD  |  friedenproxy.com  |  info@friedenproxy.com")
+        canvas.drawCentredString(A4[0]/2,5*mm,f"{settings.legal_name}  |  {settings.website or ''}  |  {settings.email or ''}")
         canvas.restoreState()
     doc.build(story,onFirstPage=background,onLaterPages=background)
     buffer.seek(0)
@@ -1560,10 +2102,11 @@ def build_job_sheet_pdf(project):
     from io import BytesIO
 
     buffer = BytesIO()
+    settings = document_company_settings(project.source_quotation) if project.source_quotation else company_settings()
     doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=14*mm, leftMargin=14*mm,
                             topMargin=10*mm, bottomMargin=14*mm,
                             title=f"Job sheet {project.job_sheet_no or project.reference}",
-                            author="FRIEDEN PROXY (PVT) LTD")
+                            author=settings.legal_name or "FRIEDEN PROXY (PVT) LTD")
     styles = getSampleStyleSheet()
     styles.add(ParagraphStyle(name="FPJSHead", parent=styles["Normal"], fontName="Helvetica-Bold", fontSize=16, leading=19, textColor=colors.HexColor("#29231F")))
     styles.add(ParagraphStyle(name="FPJSSection", parent=styles["Normal"], fontName="Helvetica-Bold", fontSize=8, leading=10, textColor=colors.HexColor("#B94F2B")))
@@ -1576,7 +2119,9 @@ def build_job_sheet_pdf(project):
     static_dir = os.path.join(os.path.dirname(__file__), "static")
     logo_path = os.path.join(static_dir, "frieden_proxy_logo.png")
     logo = Image(logo_path, width=62*mm, height=29*mm, kind="proportional") if os.path.exists(logo_path) else para("FRIEDEN PROXY", "FPJSHead")
-    company = Paragraph("<font color='white'><b>FRIEDEN PROXY (PVT) LTD</b><br/>No. 54/B, Ihala Bomiriya, Kaduwela<br/>Reg. No: PV 00381054<br/>friedenproxy.com | info@friedenproxy.com</font>", styles["FPJSBody"])
+    company = Paragraph("<font color='white'><b>{}</b><br/>{}<br/>Reg. No: {}<br/>{} | {}</font>".format(
+        html.escape(settings.legal_name or "FRIEDEN PROXY (PVT) LTD"), html.escape(settings.address or ""),
+        html.escape(settings.registration_number or ""), html.escape(settings.website or ""), html.escape(settings.email or "")), styles["FPJSBody"])
     head = Table([[logo, company]], colWidths=[91*mm, 91*mm], rowHeights=[31*mm])
     head.setStyle(TableStyle([
         ("BACKGROUND", (0,0), (-1,-1), colors.HexColor("#24282B")),
@@ -1619,7 +2164,7 @@ def build_job_sheet_pdf(project):
     ]))
     story += [para("JOB TASKS", "FPJSSection"), tasks_table, Spacer(1, 5*mm)]
     sign = Table([
-        [para("Technician name / signature"), para("Customer representative / signature")],
+        [para(f"{settings.authorized_signatory or 'Authorised Signatory'} / signature"), para("Customer representative / signature")],
         [para("\n\n________________________________"), para("\n\n________________________________")],
         [para("Date: _________________________"), para("Date: _________________________")],
     ], colWidths=[91*mm, 91*mm])
@@ -1634,7 +2179,7 @@ def build_job_sheet_pdf(project):
         canvas.setStrokeColor(colors.HexColor("#E56B3F")); canvas.setLineWidth(.7)
         canvas.line(14*mm, 9*mm, A4[0]-14*mm, 9*mm)
         canvas.setFont("Helvetica", 7); canvas.setFillColor(colors.HexColor("#6A5848"))
-        canvas.drawCentredString(A4[0]/2, 5*mm, "FRIEDEN PROXY (PVT) LTD  |  friedenproxy.com  |  info@friedenproxy.com")
+        canvas.drawCentredString(A4[0]/2, 5*mm, f"{settings.legal_name}  |  {settings.website or ''}  |  {settings.email or ''}")
         canvas.restoreState()
 
     doc.build(story, onFirstPage=page_background, onLaterPages=page_background)
@@ -1657,6 +2202,7 @@ def create_app():
         secret_key = "local-development-only-change-before-deployment"
 
     app.config["SECRET_KEY"] = secret_key
+    app.config["STARTED_AT_EPOCH"] = time.time()
     app.config["DEBUG"] = (not is_production and os.getenv("FLASK_DEBUG") == "1")
     # Login is a browser-session cookie (not a persistent remember-me cookie).
     # The browser drops it when the browser session ends; a tab-bound marker below
@@ -1685,7 +2231,10 @@ def create_app():
     app.config["SESSION_COOKIE_HTTPONLY"] = True
     app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
     cookie_secure_default = "true" if is_production else "false"
-    app.config["SESSION_COOKIE_SECURE"] = os.getenv("COOKIE_SECURE", cookie_secure_default).lower() == "true"
+    cookie_secure_value = os.getenv("COOKIE_SECURE", cookie_secure_default).strip().lower()
+    if is_production and cookie_secure_value != "true":
+        raise RuntimeError("COOKIE_SECURE must be true in production so session cookies are sent only over HTTPS.")
+    app.config["SESSION_COOKIE_SECURE"] = cookie_secure_value == "true"
 
     db.init_app(app)
     login_manager.init_app(app)
@@ -1746,6 +2295,30 @@ def create_app():
                     with db.engine.begin() as connection:
                         connection.execute(text(f'ALTER TABLE "{table_name}" ADD COLUMN "{column_name}" {definition}'))
 
+        # Two-factor authentication has been removed from the application.
+        # Older production databases may still contain legacy TOTP columns;
+        # neutralise any enrolled credentials without dropping columns or
+        # disturbing account records, passwords, or audit history.
+        legacy_user_columns = {column["name"] for column in inspect(db.engine).get_columns("user")}
+        legacy_mfa_updates = []
+        if "totp_secret_encrypted" in legacy_user_columns:
+            legacy_mfa_updates.append('"totp_secret_encrypted" = NULL')
+        if "totp_enabled" in legacy_user_columns:
+            legacy_mfa_updates.append('"totp_enabled" = FALSE')
+        if "totp_recovery_hashes" in legacy_user_columns:
+            legacy_mfa_updates.append("\"totp_recovery_hashes\" = '[]'")
+        if "totp_last_counter" in legacy_user_columns:
+            legacy_mfa_updates.append('"totp_last_counter" = -1')
+        if legacy_mfa_updates:
+            with db.engine.begin() as connection:
+                connection.execute(text('UPDATE "user" SET ' + ", ".join(legacy_mfa_updates)))
+        add_missing_columns("payment", {
+            "is_reversed": "BOOLEAN NOT NULL DEFAULT FALSE",
+            "reversed_at": "TIMESTAMP",
+            "reversed_by_id": "INTEGER",
+            "reversal_reason": "VARCHAR(500)",
+        })
+
         add_missing_columns("quotation", {
             "subtotal": "NUMERIC(14,2) NOT NULL DEFAULT 0",
             "discount_total": "NUMERIC(14,2) NOT NULL DEFAULT 0",
@@ -1756,6 +2329,7 @@ def create_app():
             "customer_email_snapshot": "VARCHAR(180)",
             "customer_phone_snapshot": "VARCHAR(60)",
             "customer_address_snapshot": "TEXT",
+            "company_snapshot_json": "TEXT",
             "prepared_by_id": "INTEGER",
             "approved_by_id": "INTEGER",
             "prepared_by_name": "VARCHAR(120)",
@@ -1785,6 +2359,7 @@ def create_app():
         add_missing_columns("invoice", {
             "discount_type": "VARCHAR(12) NOT NULL DEFAULT 'fixed'",
             "discount_value": "NUMERIC(14,2) NOT NULL DEFAULT 0",
+            "company_snapshot_json": "TEXT",
         })
         add_missing_columns("payment", {
             "payment_type": "VARCHAR(20) NOT NULL DEFAULT 'Payment'",
@@ -1878,7 +2453,33 @@ def create_app():
         User.query.filter(User.role.in_(["user", "staff", "admin"])).update(
             {User.role: "management"}, synchronize_session=False
         )
+        if db.session.get(CompanySettings, 1) is None:
+            db.session.add(CompanySettings(id=1))
+            db.session.flush()
+        # Freeze the current issuer configuration onto legacy documents once.
+        # Older releases did not store company snapshots, so their first snapshot
+        # uses the current company settings; later edits will not rewrite PDFs.
+        if db.session.get(AppMigration, "company-document-snapshots-v1") is None:
+            company_snapshot = make_company_document_snapshot()
+            Quotation.query.filter(Quotation.company_snapshot_json.is_(None)).update(
+                {Quotation.company_snapshot_json: company_snapshot}, synchronize_session=False
+            )
+            Invoice.query.filter(Invoice.company_snapshot_json.is_(None)).update(
+                {Invoice.company_snapshot_json: company_snapshot}, synchronize_session=False
+            )
+            db.session.add(AppMigration(key="company-document-snapshots-v1"))
         db.session.commit()
+
+    def _complete_login(user, event_type="login_success", next_target=None):
+        session.clear()
+        login_user(user, remember=False, fresh=True)
+        session.permanent = False
+        session["fp_tab_token"] = secrets.token_urlsafe(32)
+        session["fp_tab_bootstrap_pending"] = True
+        session["fp_last_activity"] = int(time.time())
+        record_auth_event(user, event_type)
+        db.session.commit()
+        return redirect(safe_next_url(next_target) or url_for("dashboard"))
 
     @app.context_processor
     def inject_globals():
@@ -1931,14 +2532,20 @@ def create_app():
         response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
         if app.config["SESSION_COOKIE_SECURE"]:
             response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
-        if current_user.is_authenticated:
+        private_endpoints = {"login"}
+        if current_user.is_authenticated or request.endpoint in private_endpoints:
             response.headers["Cache-Control"] = "no-store, private"
             response.headers["Pragma"] = "no-cache"
         return response
 
     @app.route("/healthz")
     def healthz():
-        return {"status": "ok"}, 200
+        try:
+            db.session.execute(text("SELECT 1")).scalar_one()
+            return {"status": "ok", "database": "ok"}, 200
+        except SQLAlchemyError:
+            db.session.rollback()
+            return {"status": "unavailable", "database": "unavailable"}, 503
 
     @app.route("/")
     def index():
@@ -1953,38 +2560,24 @@ def create_app():
         if request.method == "POST":
             email = request.form.get("email", "").strip().lower()[:180]
             password = request.form.get("password", "")
-            ip_address = (request.remote_addr or "unknown")[:64]
+            ip_address = _request_ip()
             cutoff = datetime.utcnow() - timedelta(minutes=15)
-            email_failures = LoginAttempt.query.filter_by(email=email).filter(
-                LoginAttempt.attempted_at >= cutoff
-            ).count()
-            ip_failures = LoginAttempt.query.filter_by(ip_address=ip_address).filter(
-                LoginAttempt.attempted_at >= cutoff
-            ).count()
-
-            # Persistent throttling works across Gunicorn workers and restarts.
+            email_failures = LoginAttempt.query.filter_by(email=email).filter(LoginAttempt.attempted_at >= cutoff).count()
+            ip_failures = LoginAttempt.query.filter_by(ip_address=ip_address).filter(LoginAttempt.attempted_at >= cutoff).count()
             if email_failures >= 8 or ip_failures >= 30:
+                record_auth_event(None, "login_throttled", email=email, detail="Rate limit reached")
+                db.session.commit()
                 flash("Unable to sign in. Please try again later or contact the platform owner.", "danger")
             else:
                 user = User.query.filter_by(email=email, active=True).first()
                 if user and user.check_password(password):
-                    session.clear()
-                    login_user(user, remember=False, fresh=True)
-                    # Flask's default is a browser-session cookie. Keep it that way;
-                    # do not persist authentication after the browser is closed.
-                    session.permanent = False
-                    # `window.name` is scoped to the active browser tab. The first
-                    # authenticated page binds this tab to this login. Reopening
-                    # the URL in a new tab (which has no marker) forces a sign-out.
-                    session["fp_tab_token"] = secrets.token_urlsafe(32)
-                    session["fp_tab_bootstrap_pending"] = True
-                    session["fp_last_activity"] = int(time.time())
                     LoginAttempt.query.filter_by(email=email).delete(synchronize_session=False)
                     LoginAttempt.query.filter(LoginAttempt.attempted_at < datetime.utcnow() - timedelta(days=7)).delete(synchronize_session=False)
-                    db.session.commit()
-                    return redirect(safe_next_url(request.args.get("next")) or url_for("dashboard"))
+                    next_target = safe_next_url(request.args.get("next"))
+                    return _complete_login(user, next_target=next_target)
 
                 db.session.add(LoginAttempt(email=email or "(empty)", ip_address=ip_address))
+                record_auth_event(user, "login_failed" if user else "login_failed_unknown_user", email=email)
                 LoginAttempt.query.filter(LoginAttempt.attempted_at < datetime.utcnow() - timedelta(days=7)).delete(synchronize_session=False)
                 db.session.commit()
                 flash("Email or password is incorrect.", "danger")
@@ -2012,6 +2605,7 @@ def create_app():
             else:
                 current_user.set_password(new_password)
                 current_user.must_change_password = False
+                record_auth_event(current_user, "password_changed")
                 db.session.commit()
                 flash("Password updated successfully.", "success")
                 return redirect(url_for("dashboard"))
@@ -2086,6 +2680,8 @@ def create_app():
     @app.post("/logout")
     @login_required
     def logout():
+        record_auth_event(current_user, "logout")
+        db.session.commit()
         logout_user()
         session.clear()
         flash("You have been signed out.", "info")
@@ -2511,7 +3107,7 @@ def create_app():
             valid_until = parse_date(valid_until_raw)
             payment_terms = request.form.get("payment_terms", "").strip()
             notes = request.form.get("notes", "").strip()
-            currency = request.form.get("currency", "LKR").upper()
+            currency = request.form.get("currency", company_settings().default_currency or "LKR").upper()
             try:
                 items_data = quotation_item_values(request.form)
                 if not client or not project_name:
@@ -2540,6 +3136,7 @@ def create_app():
                 customer_email_snapshot=customer_email or client.contact_email or client.company_email,
                 customer_phone_snapshot=request.form.get("customer_phone", "").strip() or client.contact_phone or client.company_phone,
                 customer_address_snapshot=request.form.get("customer_address", "").strip() or client.address or ", ".join(filter(None, [client.city, client.country])),
+                company_snapshot_json=make_company_document_snapshot(),
                 prepared_by_id=current_user.id, created_by_id=current_user.id,
                 prepared_by_name=current_user.full_name,
             )
@@ -2549,6 +3146,9 @@ def create_app():
             for row in items_data:
                 db.session.add(QuotationItem(quotation_id=quote.id, **row))
             db.session.add(QuotationStatusHistory(quotation_id=quote.id, from_status=None, to_status="Draft", note="Quotation created.", changed_by_id=current_user.id))
+            record_financial_audit(current_user, "quotation_created", "quotation", quote.id,
+                                   reference=quote.display_ref, amount=quote.amount, currency=quote.currency,
+                                   reason="Quotation draft created", details={"client_id": client.id})
             db.session.commit()
             flash(f"Quotation {quote.display_ref} saved as Draft. Submit it for management approval when ready.", "success")
             return redirect(url_for("quotation_detail", quotation_id=quote.id))
@@ -2609,6 +3209,9 @@ def create_app():
             for row in items_data:
                 db.session.add(QuotationItem(quotation_id=quote.id, **row))
             quote.updated_at = datetime.utcnow()
+            record_financial_audit(current_user, "quotation_draft_updated", "quotation", quote.id,
+                                   reference=quote.display_ref, amount=quote.amount, currency=quote.currency,
+                                   reason="Quotation draft edited")
             db.session.commit()
             flash("Quotation draft updated.", "success")
             return redirect(url_for("quotation_detail", quotation_id=quote.id))
@@ -2643,6 +3246,9 @@ def create_app():
         quote.approved_by_name = current_user.full_name
         quote.approved_at = datetime.utcnow()
         record_quotation_status(quote, "Approved", current_user.id, "Internally approved by Management. Customer acceptance is still pending.")
+        record_financial_audit(current_user, "quotation_internal_approved", "quotation", quote.id,
+                               reference=quote.display_ref, amount=quote.amount, currency=quote.currency,
+                               reason="Quotation internally approved")
         db.session.commit()
         flash("Quotation approved internally. It is now ready to send to the customer.", "success")
         return redirect(url_for("quotation_detail", quotation_id=quote.id))
@@ -2664,7 +3270,12 @@ def create_app():
         if new_status not in allowed.get(quote.status, set()):
             abort(400)
         note = request.form.get("note", "").strip() or None
+        old_quote_status = quote.status
         record_quotation_status(quote, new_status, current_user.id, note)
+        record_financial_audit(current_user, "quotation_customer_status_changed", "quotation", quote.id,
+                               reference=quote.display_ref, amount=quote.amount, currency=quote.currency,
+                               reason=note or f"Customer quotation status changed from {old_quote_status} to {new_status}",
+                               details={"from": old_quote_status, "to": new_status})
         if new_status == "Accepted":
             quote.client.lifecycle_stage = "Active"
             existing_job = Project.query.filter_by(quotation_id=quote.id).first()
@@ -2711,6 +3322,7 @@ def create_app():
             customer_email_snapshot=original.customer_email_snapshot,
             customer_phone_snapshot=original.customer_phone_snapshot,
             customer_address_snapshot=original.customer_address_snapshot,
+            company_snapshot_json=original.company_snapshot_json or make_company_document_snapshot(),
             prepared_by_id=current_user.id, created_by_id=current_user.id,
             prepared_by_name=current_user.full_name,
             revision_number=next_revision, revision_of_id=original.id,
@@ -2829,16 +3441,21 @@ def create_app():
                     currency=currency, subtotal=subtotal, discount_amount=discount,
                     discount_type=discount_type, discount_value=discount_value,
                     advance_payment=advance, balance_due=subtotal-discount-advance,
-                    payment_bank=request.form.get("payment_bank", "").strip() or None,
-                    payment_branch=request.form.get("payment_branch", "").strip() or None,
-                    payment_account_name=request.form.get("payment_account_name", "").strip() or None,
-                    payment_account_number=request.form.get("payment_account_number", "").strip() or None,
+                    payment_bank=request.form.get("payment_bank", "").strip() or company_settings().bank_name,
+                    payment_branch=request.form.get("payment_branch", "").strip() or company_settings().bank_branch,
+                    payment_account_name=request.form.get("payment_account_name", "").strip() or company_settings().bank_account_name,
+                    payment_account_number=request.form.get("payment_account_number", "").strip() or company_settings().bank_account_number,
+                    company_snapshot_json=make_company_document_snapshot(),
                     status="Draft", notes=request.form.get("notes", "").strip() or None,
                     created_by_id=current_user.id, created_by_name=current_user.full_name,
                 )
                 db.session.add(invoice)
                 db.session.flush()
                 invoice.invoice_ref = f"FP/INV/{invoice.invoice_date.year}/{invoice.id:05d}"
+                record_financial_audit(current_user, "invoice_created", "invoice", invoice.id,
+                                       reference=invoice.invoice_ref, amount=invoice.net_total,
+                                       currency=invoice.currency, reason="Invoice created",
+                                       details={"client_id": invoice.client_id, "quotation_id": invoice.quotation_id})
                 for row in items_data:
                     db.session.add(InvoiceItem(invoice_id=invoice.id, **row))
                 db.session.add(InvoiceStatusHistory(invoice_id=invoice.id, from_status=None, to_status="Draft", note="Invoice created.", changed_by_id=current_user.id))
@@ -2860,6 +3477,10 @@ def create_app():
                     db.session.add(advance_receipt)
                     db.session.flush()
                     advance_receipt.receipt_ref = f"FP/RCPT/{advance_date.year}/{advance_receipt.id:05d}"
+                    record_financial_audit(current_user, "payment_recorded", "payment", advance_receipt.id,
+                                           reference=advance_receipt.receipt_ref, amount=advance,
+                                           currency=invoice.currency, reason="Advance received when invoice was created",
+                                           details={"invoice_id": invoice.id, "method": advance_method, "payment_type": "Advance"})
                 db.session.commit()
                 message = f"Invoice {invoice.display_ref} created. Download the PDF to issue it outside the CRM."
                 if advance_receipt:
@@ -2871,8 +3492,8 @@ def create_app():
                 flash(str(exc), "danger")
                 selected_quote = db.session.get(Quotation, request.form.get("quotation_id", type=int)) if request.form.get("quotation_id", type=int) else None
                 selected_project = Project.query.filter_by(quotation_id=selected_quote.id).first() if selected_quote else None
-                return render_template("invoice_form.html", clients=clients_for_form, quotes=accepted_quotes, selected_quote=selected_quote, selected_project=selected_project, form_data=request.form)
-        return render_template("invoice_form.html", clients=clients_for_form, quotes=accepted_quotes, selected_quote=selected_quote, selected_project=selected_project, form_data=request.form if request.method == "POST" else {})
+                return render_template("invoice_form.html", clients=clients_for_form, quotes=accepted_quotes, selected_quote=selected_quote, selected_project=selected_project, form_data=request.form, settings=company_settings())
+        return render_template("invoice_form.html", clients=clients_for_form, quotes=accepted_quotes, selected_quote=selected_quote, selected_project=selected_project, form_data=request.form if request.method == "POST" else {}, settings=company_settings())
 
     @app.route("/invoices/<int:invoice_id>")
     @permission_required("invoices.view")
@@ -2902,6 +3523,9 @@ def create_app():
             new_status = "Paid" if invoice.balance_due == 0 else "Partially Paid"
         invoice.status = new_status
         db.session.add(InvoiceStatusHistory(invoice_id=invoice.id, from_status=old_status, to_status=new_status, note="Invoice status updated manually.", changed_by_id=current_user.id))
+        record_financial_audit(current_user, "invoice_status_changed", "invoice", invoice.id,
+                               reference=invoice.display_ref, amount=invoice.net_total, currency=invoice.currency,
+                               reason="Invoice status changed", details={"from": old_status, "to": new_status})
         db.session.commit()
         flash(f"Invoice {invoice.display_ref} updated to {new_status}.", "success")
         return redirect(url_for("invoice_detail", invoice_id=invoice.id))
@@ -2942,6 +3566,9 @@ def create_app():
         invoice.balance_due = balance - amount
         old_status = invoice.status
         invoice.status = "Paid" if invoice.balance_due == 0 else "Partially Paid"
+        record_financial_audit(current_user, "payment_recorded", "payment", payment.id,
+                               reference=payment.receipt_ref, amount=amount, currency=invoice.currency,
+                               reason="Customer payment recorded", details={"invoice_id": invoice.id, "method": method, "payment_type": payment.payment_type})
         if old_status != invoice.status:
             db.session.add(InvoiceStatusHistory(invoice_id=invoice.id, from_status=old_status, to_status=invoice.status, note=f"Payment {payment.receipt_ref} recorded: {invoice.currency} {amount:,.2f}.", changed_by_id=current_user.id))
         db.session.commit()
@@ -2993,14 +3620,15 @@ def create_app():
 
         # The ledger summary follows the active search/date/method filters and
         # splits advances from later receipts so advances are visible at a glance.
-        filtered_totals_query = query.with_entities(
+        active_totals_query = query.filter(Payment.is_reversed.is_(False))
+        filtered_totals_query = active_totals_query.with_entities(
             Invoice.currency, func.coalesce(func.sum(Payment.amount), 0)
         ).group_by(Invoice.currency)
         totals = filtered_totals_query.all()
-        advance_totals = query.filter(Payment.payment_type == "Advance").with_entities(
+        advance_totals = active_totals_query.filter(Payment.payment_type == "Advance").with_entities(
             Invoice.currency, func.coalesce(func.sum(Payment.amount), 0)
         ).group_by(Invoice.currency).all()
-        regular_totals = query.filter(Payment.payment_type != "Advance").with_entities(
+        regular_totals = active_totals_query.filter(Payment.payment_type != "Advance").with_entities(
             Invoice.currency, func.coalesce(func.sum(Payment.amount), 0)
         ).group_by(Invoice.currency).all()
         advance_by_currency = {currency: Decimal(str(amount or 0)) for currency, amount in advance_totals}
@@ -3602,6 +4230,107 @@ def create_app():
         ]
         return render_template("reports.html", status_rows=status_rows, stage_rows=stage_rows, project_rows=project_rows, service_rows=service_rows, quotation_rows=quotation_rows, accepted_quotation_count=accepted_quotation_count, decided_quotation_count=decided_quotation_count, conversion_rate=conversion_rate)
 
+    def _monthly_close_values(year, month):
+        start, end, start_dt, end_dt_exclusive = month_period_bounds(
+            year, month, os.getenv("APP_TIMEZONE", "Asia/Colombo")
+        )
+
+        invoices = db.session.query(
+            Invoice.currency, func.count(Invoice.id),
+            func.coalesce(func.sum(Invoice.net_total), 0),
+            func.coalesce(func.sum(Invoice.balance_due), 0),
+        ).filter(Invoice.invoice_date >= start, Invoice.invoice_date <= end).group_by(Invoice.currency).all()
+
+        payment_rows = db.session.query(
+            Invoice.currency, Payment.payment_type, func.count(Payment.id),
+            func.coalesce(func.sum(Payment.amount), 0),
+        ).join(Invoice, Invoice.id == Payment.invoice_id).filter(
+            Payment.payment_date >= start, Payment.payment_date <= end,
+        ).group_by(Invoice.currency, Payment.payment_type).all()
+
+        reversal_rows = db.session.query(
+            Invoice.currency, func.count(Payment.id), func.coalesce(func.sum(Payment.amount), 0),
+        ).join(Invoice, Invoice.id == Payment.invoice_id).filter(
+            Payment.is_reversed.is_(True),
+            Payment.reversed_at >= start_dt, Payment.reversed_at < end_dt_exclusive,
+        ).group_by(Invoice.currency).all()
+
+        costs = db.session.query(
+            ProjectCost.currency, func.count(ProjectCost.id), func.coalesce(func.sum(ProjectCost.amount), 0),
+        ).filter(ProjectCost.cost_date >= start, ProjectCost.cost_date <= end).group_by(ProjectCost.currency).all()
+
+        accepted_quotes = db.session.query(
+            Quotation.currency, func.count(func.distinct(Quotation.id)),
+            func.coalesce(func.sum(Quotation.amount), 0),
+        ).join(QuotationStatusHistory, QuotationStatusHistory.quotation_id == Quotation.id).filter(
+            QuotationStatusHistory.to_status == "Accepted",
+            QuotationStatusHistory.created_at >= start_dt,
+            QuotationStatusHistory.created_at < end_dt_exclusive,
+        ).group_by(Quotation.currency).all()
+
+        completed_jobs = Project.query.filter(
+            Project.completion_date >= start, Project.completion_date <= end,
+            Project.status == "Completed",
+        ).count()
+        created_jobs = Project.query.filter(
+            Project.created_at >= start_dt, Project.created_at < end_dt_exclusive,
+        ).count()
+        return {
+            "start": start, "end": end, "invoices": invoices,
+            "payments": payment_rows, "reversals": reversal_rows,
+            "costs": costs, "accepted_quotes": accepted_quotes,
+            "completed_jobs": completed_jobs, "created_jobs": created_jobs,
+        }
+
+    @app.route("/reports/monthly-close")
+    @permission_required("reports.view")
+    def monthly_close_report():
+        selected = request.args.get("period", local_today().strftime("%Y-%m"))
+        try:
+            year, month = (int(part) for part in selected.split("-", 1))
+            if year < 2000 or year > 2200 or month < 1 or month > 12:
+                raise ValueError
+        except (ValueError, AttributeError):
+            flash("Select a valid reporting month.", "warning")
+            year, month = local_today().year, local_today().month
+            selected = f"{year:04d}-{month:02d}"
+        data = _monthly_close_values(year, month)
+        return render_template("monthly_close.html", data=data, selected_period=selected)
+
+    @app.route("/reports/monthly-close.csv")
+    @permission_required("reports.export")
+    def export_monthly_close():
+        selected = request.args.get("period", local_today().strftime("%Y-%m"))
+        try:
+            year, month = (int(part) for part in selected.split("-", 1))
+            if year < 2000 or year > 2200 or month < 1 or month > 12:
+                raise ValueError
+        except (ValueError, AttributeError):
+            abort(400)
+        data = _monthly_close_values(year, month)
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(["FRIEDEN PROXY (PVT) LTD", "Monthly close summary"])
+        writer.writerow(["Period start", data["start"].isoformat(), "Period end", data["end"].isoformat()])
+        writer.writerow([])
+        writer.writerow(["Section", "Currency", "Count", "Amount", "Notes"])
+        for currency, count, net, outstanding in data["invoices"]:
+            writer.writerow(["Invoices issued", currency, count, net, f"Current outstanding on invoices issued in period: {outstanding}"])
+        for currency, kind, count, amount in data["payments"]:
+            writer.writerow([f"Payments received - {kind}", currency, count, amount, "Cash received during period; subsequent reversals are shown in reversal period"])
+        for currency, count, amount in data["reversals"]:
+            writer.writerow(["Reversed receipts", currency, count, amount, "Shown separately; excluded from collections"])
+        for currency, count, amount in data["costs"]:
+            writer.writerow(["Project costs recorded", currency, count, amount, "Based on cost date"])
+        for currency, count, amount in data["accepted_quotes"]:
+            writer.writerow(["Customer-accepted quotations", currency, count, amount, "Based on status-history acceptance date"])
+        writer.writerow(["Jobs created", "", data["created_jobs"], "", "Based on job creation date"])
+        writer.writerow(["Jobs completed", "", data["completed_jobs"], "", "Based on completion date"])
+        response = make_response("\ufeff" + output.getvalue())
+        response.headers["Content-Type"] = "text/csv; charset=utf-8"
+        response.headers["Content-Disposition"] = f"attachment; filename=monthly-close-{selected}.csv"
+        return response
+
     @app.route("/clients/export.csv")
     @permission_required("reports.export")
     def export_clients():
@@ -3741,6 +4470,7 @@ def create_app():
         else:
             user.set_password(temporary_password)
             user.must_change_password = True
+            record_auth_event(user, "password_reset_by_owner", detail=f"Reset by {current_user.full_name}")
             db.session.commit()
             flash(f"A new temporary password has been set for {user.full_name}. They must change it at next sign-in.", "success")
         return redirect(url_for("accounts"))
@@ -3805,6 +4535,401 @@ def create_app():
         flash(f"The access account for {deleted_name} has been permanently deleted.", "success")
         return redirect(url_for("accounts"))
 
+
+    @app.get("/owner/developer-tools")
+    @owner_required
+    def developer_tools():
+        """Private Platform Owner cleanup console; never visible to client users."""
+        entity_specs = [
+            ("client", "Companies", Client, lambda r: r.company_name, lambda r: f"{r.industry or 'Company'} · {r.relationship_status.title()}"),
+            ("quotation", "Quotations", Quotation, lambda r: r.display_ref, lambda r: f"{r.subject} · {r.client.company_name}"),
+            ("invoice", "Invoices", Invoice, lambda r: r.display_ref, lambda r: f"{r.project_name} · {r.bill_to_name}"),
+            ("payment", "Payment receipts", Payment, lambda r: r.receipt_ref or f"PAY-{r.id}", lambda r: f"{r.amount:,.2f} · {r.invoice.display_ref}"),
+            ("project", "Jobs & projects", Project, lambda r: r.reference or r.job_sheet_no or r.project_name, lambda r: f"{r.project_name} · {r.client.company_name}"),
+            ("service_contract", "Service / AMC contracts", ServiceContract, lambda r: r.contract_ref or r.title, lambda r: f"{r.title} · {r.client.company_name}"),
+            ("service_visit", "Service visits", ServiceVisit, lambda r: f"VISIT-{r.id}", lambda r: f"{r.scheduled_date:%d %b %Y} · {r.client.company_name}"),
+            ("asset", "Assets & devices", AssetDevice, lambda r: r.asset_tag or f"{r.asset_type}-{r.id}", lambda r: f"{r.asset_type} · {r.client.company_name}"),
+            ("inventory_item", "Inventory items", InventoryItem, lambda r: r.sku or r.name, lambda r: f"{r.name} · Stock {r.stock_qty} {r.unit}"),
+            ("supplier", "Suppliers", Supplier, lambda r: r.name, lambda r: r.email or r.phone or "Supplier record"),
+            ("purchase_order", "Purchase orders", PurchaseOrder, lambda r: r.order_ref or f"PO-{r.id}", lambda r: f"{r.supplier.name} · {r.status}"),
+            ("document", "Stored documents", DocumentRecord, lambda r: r.title, lambda r: f"{r.original_filename} · {r.file_size:,} bytes"),
+            ("task", "Company tasks", WorkTask, lambda r: r.title, lambda r: f"{r.category} · {r.status}"),
+        ]
+        record_groups = []
+        summary = {}
+        search = request.args.get("q", "").strip()
+        for entity, label, model, title_fn, subtitle_fn in entity_specs:
+            total = model.query.count()
+            summary[entity] = total
+            query = model.query
+            if search:
+                like = f"%{search}%"
+                if entity == "client":
+                    query = query.filter(or_(Client.company_name.ilike(like), Client.industry.ilike(like), Client.company_email.ilike(like)))
+                elif entity == "quotation":
+                    query = query.filter(or_(Quotation.quotation_ref.ilike(like), Quotation.subject.ilike(like), Quotation.client.has(Client.company_name.ilike(like))))
+                elif entity == "invoice":
+                    query = query.filter(or_(Invoice.invoice_ref.ilike(like), Invoice.project_name.ilike(like), Invoice.bill_to_name.ilike(like)))
+                elif entity == "payment":
+                    query = query.join(Invoice).filter(or_(Payment.receipt_ref.ilike(like), Payment.reference.ilike(like), Invoice.invoice_ref.ilike(like), Invoice.bill_to_name.ilike(like)))
+                elif entity == "project":
+                    query = query.filter(or_(Project.project_name.ilike(like), Project.reference.ilike(like), Project.job_sheet_no.ilike(like), Project.client.has(Client.company_name.ilike(like))))
+                elif entity == "service_contract":
+                    query = query.filter(or_(ServiceContract.contract_ref.ilike(like), ServiceContract.title.ilike(like), ServiceContract.client.has(Client.company_name.ilike(like))))
+                elif entity == "service_visit":
+                    query = query.filter(or_(ServiceVisit.work_performed.ilike(like), ServiceVisit.findings.ilike(like), ServiceVisit.client.has(Client.company_name.ilike(like))))
+                elif entity == "asset":
+                    query = query.filter(or_(AssetDevice.asset_tag.ilike(like), AssetDevice.serial_number.ilike(like), AssetDevice.asset_type.ilike(like), AssetDevice.client.has(Client.company_name.ilike(like))))
+                elif entity == "inventory_item":
+                    query = query.filter(or_(InventoryItem.sku.ilike(like), InventoryItem.name.ilike(like), InventoryItem.category.ilike(like)))
+                elif entity == "supplier":
+                    query = query.filter(or_(Supplier.name.ilike(like), Supplier.email.ilike(like), Supplier.phone.ilike(like)))
+                elif entity == "purchase_order":
+                    query = query.filter(or_(PurchaseOrder.order_ref.ilike(like), PurchaseOrder.reference.ilike(like), PurchaseOrder.supplier.has(Supplier.name.ilike(like))))
+                elif entity == "document":
+                    query = query.filter(or_(DocumentRecord.title.ilike(like), DocumentRecord.original_filename.ilike(like)))
+                elif entity == "task":
+                    query = query.filter(or_(WorkTask.title.ilike(like), WorkTask.description.ilike(like)))
+            rows = query.order_by(model.created_at.desc()).limit(100).all()
+            record_groups.append({
+                "entity": entity, "label": label, "count": total,
+                "rows": [{"id": row.id, "title": str(title_fn(row)), "subtitle": str(subtitle_fn(row)),
+                          "confirmation": str(_developer_record_confirmation(entity, row))} for row in rows],
+            })
+        return render_template(
+            "developer_tools.html", record_groups=record_groups, summary=summary, search=search,
+            user_count=User.query.filter(User.role != "owner").count(),
+            audit_logs=DeveloperAuditLog.query.order_by(DeveloperAuditLog.created_at.desc()).limit(25).all(),
+        )
+
+    @app.post("/owner/developer-tools/delete")
+    @owner_required
+    def developer_delete_record():
+        raw_key = request.form.get("record_key", "").strip()
+        try:
+            entity, raw_id = raw_key.split(":", 1)
+            record_id = int(raw_id)
+        except (ValueError, AttributeError):
+            flash("Select a valid record to delete.", "danger")
+            return redirect(url_for("developer_tools"))
+        models = {
+            "client": Client, "quotation": Quotation, "invoice": Invoice, "payment": Payment,
+            "project": Project, "service_contract": ServiceContract, "service_visit": ServiceVisit,
+            "asset": AssetDevice, "inventory_item": InventoryItem, "supplier": Supplier,
+            "purchase_order": PurchaseOrder, "document": DocumentRecord, "task": WorkTask,
+        }
+        model = models.get(entity)
+        if model is None:
+            abort(400)
+        record = db.session.get(model, record_id)
+        if record is None:
+            flash("That record no longer exists. Refresh the cleanup page.", "warning")
+            return redirect(url_for("developer_tools"))
+        password = request.form.get("owner_password", "")
+        typed_confirmation = request.form.get("confirm_value", "").strip()
+        expected_confirmation = _developer_record_confirmation(entity, record)
+        reason = request.form.get("reason", "").strip()
+        if not current_user.check_password(password):
+            flash("The Platform Owner password was not correct. No records were changed.", "danger")
+            return redirect(url_for("developer_tools"))
+        if typed_confirmation.casefold() != expected_confirmation.casefold():
+            flash("The confirmation text did not match the selected record. No records were changed.", "danger")
+            return redirect(url_for("developer_tools"))
+        if len(reason) < 8:
+            flash("Enter a cleanup reason of at least 8 characters for the audit log.", "danger")
+            return redirect(url_for("developer_tools"))
+        record_reference = expected_confirmation[:240]
+        display_name = str(getattr(record, "company_name", None) or getattr(record, "subject", None)
+                           or getattr(record, "project_name", None) or getattr(record, "title", None)
+                           or expected_confirmation)
+        affected_client_id = getattr(record, "client_id", None) if entity in {"quotation", "project"} else None
+        try:
+            _delete_developer_record(entity, record)
+            if affected_client_id:
+                affected_client = db.session.get(Client, affected_client_id)
+                if affected_client:
+                    sync_client_categories([affected_client], actor_id=current_user.id)
+            db.session.add(DeveloperAuditLog(
+                actor_user_id=current_user.id, actor_name=current_user.full_name,
+                action="delete_record", entity=entity, record_reference=record_reference,
+                reason=reason[:500], details_json=json.dumps({"record_id": record_id, "display_name": display_name}),
+            ))
+            db.session.commit()
+            flash(f"Deleted {entity.replace('_', ' ')}: {record_reference}. The action is recorded in the Developer Audit Log.", "success")
+        except SQLAlchemyError:
+            db.session.rollback()
+            app.logger.exception("Platform Owner selective cleanup failed for %s id=%s", entity, record_id)
+            flash("The record could not be deleted because it is still linked to other data. No changes were committed; check the application logs.", "danger")
+        return redirect(url_for("developer_tools"))
+
+    @app.post("/owner/developer-tools/reset")
+    @owner_required
+    def developer_reset_workspace():
+        password = request.form.get("owner_password", "")
+        phrase = request.form.get("confirmation_phrase", "").strip()
+        reason = request.form.get("reason", "").strip()
+        delete_users = request.form.get("delete_non_owner_users") == "yes"
+        if not current_user.check_password(password):
+            flash("The Platform Owner password was not correct. No records were changed.", "danger")
+            return redirect(url_for("developer_tools"))
+        if phrase != "RESET ALL OPERATIONAL DATA":
+            flash("The reset confirmation phrase did not match. No records were changed.", "danger")
+            return redirect(url_for("developer_tools"))
+        if len(reason) < 12:
+            flash("Enter a reason of at least 12 characters for the full reset audit entry.", "danger")
+            return redirect(url_for("developer_tools"))
+        try:
+            counts = _reset_operational_workspace(delete_non_owner_users=delete_users)
+            total_deleted = sum(counts.values())
+            db.session.add(DeveloperAuditLog(
+                actor_user_id=current_user.id, actor_name=current_user.full_name,
+                action="reset_workspace", entity="all_operational_data", record_reference="FULL WORKSPACE RESET",
+                reason=reason[:500], details_json=json.dumps({"deleted_counts": counts, "non_owner_accounts_removed": delete_users}),
+            ))
+            db.session.commit()
+            flash(f"Workspace cleanup completed. {total_deleted:,} operational records were removed. Platform Owner account and system migration settings were preserved.", "success")
+        except SQLAlchemyError:
+            db.session.rollback()
+            app.logger.exception("Platform Owner full workspace reset failed")
+            flash("The full cleanup failed and the transaction was rolled back. No partial cleanup was committed; check the application logs.", "danger")
+        return redirect(url_for("developer_tools"))
+
+
+    # ---------------------------------------------------------------------
+    # Phase 1: security, financial audit, company configuration and monitoring.
+    # ---------------------------------------------------------------------
+    @app.route("/settings/company", methods=["GET", "POST"], endpoint="company_settings")
+    @permission_required("settings.company.manage")
+    def company_settings_page():
+        settings = company_settings()
+        if request.method == "POST":
+            legal_name = request.form.get("legal_name", "").strip()
+            email = request.form.get("email", "").strip()
+            currency = request.form.get("default_currency", "LKR").strip().upper()
+            try:
+                validity_days = int(request.form.get("quotation_validity_days", "30"))
+            except ValueError:
+                validity_days = 0
+            if not legal_name or len(legal_name) > 180:
+                flash("Enter a valid company legal name.", "danger")
+            elif currency not in CURRENCIES:
+                flash("Select a supported default currency.", "danger")
+            elif validity_days < 1 or validity_days > 365:
+                flash("Quotation validity must be between 1 and 365 days.", "danger")
+            elif email and not valid_email_address(email):
+                flash("Enter a valid company email address.", "danger")
+            else:
+                settings.legal_name = legal_name
+                settings.trading_name = request.form.get("trading_name", "").strip()[:180] or legal_name
+                settings.address = request.form.get("address", "").strip()[:2000] or None
+                settings.registration_number = request.form.get("registration_number", "").strip()[:80] or None
+                settings.phone = request.form.get("phone", "").strip()[:80] or None
+                settings.email = email[:180] or None
+                settings.website = request.form.get("website", "").strip()[:240] or None
+                settings.bank_name = request.form.get("bank_name", "").strip()[:140] or None
+                settings.bank_branch = request.form.get("bank_branch", "").strip()[:140] or None
+                settings.bank_account_name = request.form.get("bank_account_name", "").strip()[:180] or None
+                settings.bank_account_number = request.form.get("bank_account_number", "").strip()[:100] or None
+                settings.default_currency = currency
+                settings.quotation_validity_days = validity_days
+                settings.quotation_warranty_text = request.form.get("quotation_warranty_text", "").strip()[:2000] or None
+                settings.quotation_validity_text = request.form.get("quotation_validity_text", "").strip()[:2000] or None
+                settings.quotation_payment_terms = request.form.get("quotation_payment_terms", "").strip()[:2000] or None
+                settings.invoice_terms = request.form.get("invoice_terms", "").strip()[:5000] or None
+                settings.document_footer = request.form.get("document_footer", "").strip()[:300] or None
+                settings.authorized_signatory = request.form.get("authorized_signatory", "").strip()[:140] or None
+                settings.updated_by_id = current_user.id
+                record_auth_event(current_user, "company_settings_updated", detail="Company identity and document defaults updated")
+                record_financial_audit(current_user, "settings_updated", "company_settings", 1, reference=legal_name,
+                                       reason="Company configuration updated", details={"currency": currency, "validity_days": validity_days})
+                db.session.commit()
+                flash("Company settings and document defaults have been saved.", "success")
+                return redirect(url_for("company_settings"))
+        return render_template("company_settings.html", settings=settings)
+
+    @app.route("/finance/audit")
+    @permission_required("finance.audit.view")
+    def financial_audit():
+        query = FinancialAuditLog.query
+        action = request.args.get("action", "").strip()
+        entity = request.args.get("entity", "").strip()
+        start_date = parse_date(request.args.get("from", ""))
+        end_date = parse_date(request.args.get("to", ""))
+        if action:
+            query = query.filter(FinancialAuditLog.action == action)
+        if entity:
+            query = query.filter(FinancialAuditLog.entity_type == entity)
+        if start_date:
+            query = query.filter(func.date(FinancialAuditLog.created_at) >= start_date)
+        if end_date:
+            query = query.filter(func.date(FinancialAuditLog.created_at) <= end_date)
+        logs = query.order_by(FinancialAuditLog.created_at.desc()).limit(500).all()
+        return render_template("financial_audit.html", logs=logs, selected_action=action,
+                               selected_entity=entity, start_date=start_date, end_date=end_date)
+
+    @app.post("/payments/<int:payment_id>/reverse")
+    @permission_required("finance.payment.reverse")
+    def reverse_payment(payment_id):
+        payment = db.get_or_404(Payment, payment_id)
+        reason = request.form.get("reason", "").strip()
+        password = request.form.get("password", "")
+        if payment.is_reversed:
+            flash("This payment has already been reversed.", "warning")
+            return redirect(url_for("payments"))
+        if not current_user.check_password(password):
+            flash("Your current password is incorrect. No financial records were changed.", "danger")
+            return redirect(url_for("invoice_detail", invoice_id=payment.invoice_id))
+        if len(reason) < 12:
+            flash("Enter a reversal reason of at least 12 characters.", "danger")
+            return redirect(url_for("invoice_detail", invoice_id=payment.invoice_id))
+        invoice = payment.invoice
+        old_balance = Decimal(str(invoice.balance_due or 0))
+        old_status = invoice.status
+        payment.is_reversed = True
+        payment.reversed_at = datetime.utcnow()
+        payment.reversed_by_id = current_user.id
+        payment.reversal_reason = reason[:500]
+        db.session.flush()
+        new_paid = invoice.total_paid
+        new_balance = max(Decimal("0.00"), invoice.net_total - new_paid).quantize(Decimal("0.01"))
+        invoice.balance_due = new_balance
+        if invoice.status != "Cancelled":
+            invoice.status = "Paid" if new_balance == 0 else ("Partially Paid" if new_paid > 0 else "Issued")
+        record_financial_audit(current_user, "payment_reversed", "payment", payment.id,
+                               reference=payment.receipt_ref, amount=payment.amount,
+                               currency=invoice.currency, reason=reason,
+                               details={"invoice_id": invoice.id, "old_balance": old_balance, "new_balance": new_balance})
+        record_auth_event(current_user, "financial_payment_reversed", detail=f"{payment.receipt_ref} · {reason[:120]}")
+        if old_status != invoice.status:
+            db.session.add(InvoiceStatusHistory(invoice_id=invoice.id, from_status=old_status, to_status=invoice.status,
+                                               note=f"Payment {payment.receipt_ref} reversed: {reason[:300]}", changed_by_id=current_user.id))
+        db.session.commit()
+        flash(f"Receipt {payment.receipt_ref} was reversed. The invoice balance has been recalculated; the original receipt remains in the audit trail.", "success")
+        return redirect(url_for("invoice_detail", invoice_id=invoice.id) + "#payments")
+
+    @app.route("/owner/security-events")
+    @owner_required
+    def security_events():
+        events = AuthEvent.query.order_by(AuthEvent.created_at.desc()).limit(300).all()
+        return render_template("security_events.html", events=events)
+
+    @app.route("/owner/system/backups", methods=["GET"])
+    @owner_required
+    def backup_center():
+        events = BackupEvent.query.order_by(BackupEvent.created_at.desc()).limit(30).all()
+        table_counts = {table.name: db.session.execute(select(func.count()).select_from(table)).scalar_one()
+                        for table in db.metadata.sorted_tables}
+        return render_template("backup_center.html", events=events, table_counts=table_counts,
+                               total_records=sum(table_counts.values()))
+
+    @app.post("/owner/system/backups/create")
+    @owner_required
+    def create_database_backup():
+        password = request.form.get("owner_password", "")
+        phrase = request.form.get("confirmation_phrase", "").strip()
+        if not current_user.check_password(password):
+            flash("Platform Owner password is incorrect. No backup was generated.", "danger")
+            return redirect(url_for("backup_center"))
+        if phrase != "CREATE FRIEDEN PROXY BACKUP":
+            flash("Type the exact backup confirmation phrase.", "danger")
+            return redirect(url_for("backup_center"))
+        tmp = tempfile.NamedTemporaryFile(prefix="frieden-proxy-backup-", suffix=".zip", delete=False)
+        backup_path = tmp.name
+        tmp.close()
+        try:
+            manifest = export_database(db.engine, db.metadata, backup_path,
+                                       app_version=os.getenv("APP_VERSION", "phase-1"))
+            size_bytes = os.path.getsize(backup_path)
+            db.session.add(BackupEvent(actor_user_id=current_user.id, actor_name=current_user.full_name,
+                                       backup_type="logical-export", filename=os.path.basename(backup_path),
+                                       size_bytes=size_bytes, outcome="success"))
+            record_auth_event(current_user, "database_backup_created", detail=f"{size_bytes} bytes · {len(manifest['tables'])} tables")
+            db.session.commit()
+            @after_this_request
+            def remove_temp_backup(response):
+                try:
+                    os.unlink(backup_path)
+                except OSError:
+                    app.logger.warning("Could not remove temporary backup file %s", backup_path)
+                return response
+            return send_file(backup_path, mimetype="application/zip", as_attachment=True,
+                             download_name=f"frieden-proxy-backup-{local_today().isoformat()}.zip", max_age=0)
+        except Exception as exc:
+            db.session.rollback()
+            app.logger.exception("Database logical backup failed")
+            try:
+                os.unlink(backup_path)
+            except OSError:
+                pass
+            db.session.add(BackupEvent(actor_user_id=current_user.id, actor_name=current_user.full_name,
+                                       backup_type="logical-export", filename="backup-failed", size_bytes=0, outcome="failed"))
+            db.session.commit()
+            flash(f"Backup could not be created: {str(exc)[:240]}", "danger")
+            return redirect(url_for("backup_center"))
+
+    @app.route("/owner/system")
+    @owner_required
+    def system_monitor():
+        db_ok, db_error = False, None
+        try:
+            db.session.execute(text("SELECT 1")).scalar_one()
+            db_ok = True
+        except SQLAlchemyError as exc:
+            db.session.rollback()
+            db_error = type(exc).__name__
+        table_counts = {}
+        if db_ok:
+            for table in db.metadata.sorted_tables:
+                try:
+                    table_counts[table.name] = db.session.execute(select(func.count()).select_from(table)).scalar_one()
+                except SQLAlchemyError:
+                    db.session.rollback()
+                    table_counts[table.name] = "Unavailable"
+        latest_error = SystemEvent.query.order_by(SystemEvent.created_at.desc()).limit(50).all() if db_ok else []
+        recent_backups = BackupEvent.query.order_by(BackupEvent.created_at.desc()).limit(10).all() if db_ok else []
+        users_active = User.query.filter_by(active=True).count() if db_ok else 0
+        auth_failures_24h = AuthEvent.query.filter(
+            AuthEvent.event_type.in_(["login_failed", "login_failed_unknown_user", "login_throttled"]),
+            AuthEvent.created_at >= datetime.utcnow() - timedelta(hours=24),
+        ).count() if db_ok else 0
+        financial_events_30d = FinancialAuditLog.query.filter(
+            FinancialAuditLog.created_at >= datetime.utcnow() - timedelta(days=30)
+        ).count() if db_ok else 0
+        document_bytes = db.session.query(func.coalesce(func.sum(DocumentRecord.file_size), 0)).scalar() if db_ok else 0
+        uptime_seconds = max(0, int(time.time() - app.config.get("STARTED_AT_EPOCH", time.time())))
+        db_size = None
+        if db_ok and db.engine.dialect.name == "postgresql":
+            try:
+                db_size = db.session.execute(text("SELECT pg_database_size(current_database())")).scalar_one()
+            except SQLAlchemyError:
+                db.session.rollback()
+        return render_template("system_monitor.html", db_ok=db_ok, db_error=db_error,
+                               table_counts=table_counts, latest_errors=latest_error,
+                               recent_backups=recent_backups, users_active=users_active,
+                               auth_failures_24h=auth_failures_24h,
+                               financial_events_30d=financial_events_30d,
+                               document_bytes=document_bytes, uptime_seconds=uptime_seconds,
+                               db_size=db_size, db_dialect=db.engine.dialect.name,
+                               app_env=os.getenv("APP_ENV", "development"), python_version=platform.python_version(),
+                               app_version=os.getenv("APP_VERSION", "not set"))
+
+    @app.errorhandler(Exception)
+    def capture_unhandled_error(error):
+        if isinstance(error, HTTPException):
+            return error
+        app.logger.exception("Unhandled application error at endpoint %s", request.endpoint)
+        db.session.rollback()
+        try:
+            message = type(error).__name__
+            db.session.add(SystemEvent(level="ERROR", component="web", summary=f"Unhandled {message}",
+                                       endpoint=(request.endpoint or request.path or "unknown")[:120], status_code=500))
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            app.logger.exception("Could not persist system error event")
+        return render_template("error.html", code=500,
+                               message="Something went wrong. The event was recorded for the Platform Owner.",
+                               reference="The Platform Owner can review System Monitoring."), 500
 
     # ---------------------------------------------------------------------
     # Integrated management intelligence, inventory, costing, documents,
