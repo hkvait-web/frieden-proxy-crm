@@ -1,0 +1,144 @@
+{% extends 'base.html' %}
+{% block title %}Overview · FRIEDEN PROXY{% endblock %}
+{% block crumb %}Overview{% endblock %}
+{% block content %}
+<div class="page-heading dashboard-heading">
+  <div><div class="section-kicker">YOUR BUSINESS AT A GLANCE</div><h1>Business <em>pipeline.</em></h1><p>A clearer view of the companies, conversations and opportunities that matter.</p></div>
+  <a class="btn btn-primary-custom" href="{{ url_for('new_client') }}"><i class="bi bi-plus-lg"></i> Add a client</a>
+</div>
+<div class="welcome-strip"><div class="welcome-symbol"><i class="bi bi-stars"></i></div><div><strong>Welcome back, {{ current_user.full_name.split(' ')[0] }}.</strong><span>Manage the companies, technology opportunities and service relationships that keep your network moving.</span></div><div class="welcome-date">{{ today.strftime('%A, %d %B') }}</div></div>
+<div class="stats-grid stats-grid-five">
+  <a class="stat-card stat-total" href="{{ url_for('clients') }}"><div class="stat-top"><span class="stat-label">TOTAL COMPANIES</span><span class="stat-icon"><i class="bi bi-buildings"></i></span></div><div class="stat-value">{{ total }}</div><div class="stat-foot"><span class="stat-foot-dot"></span> Portfolio records</div></a>
+  <a class="stat-card stat-new" href="{{ url_for('clients', status='new') }}"><div class="stat-top"><span class="stat-label">NEW LEADS</span><span class="stat-icon"><i class="bi bi-stars"></i></span></div><div class="stat-value">{{ new_leads }}</div><div class="stat-foot"><span class="health-dot new-dot"></span> Before quotation</div></a>
+  <a class="stat-card stat-yellow" href="{{ url_for('clients', status='yellow') }}"><div class="stat-top"><span class="stat-label">QUOTATION FOLLOW-UPS</span><span class="stat-icon"><i class="bi bi-send-check"></i></span></div><div class="stat-value">{{ yellow }}</div><div class="stat-foot"><span class="health-dot yellow-dot"></span> Awaiting customer decision</div></a>
+  <a class="stat-card stat-green" href="{{ url_for('clients', status='green') }}"><div class="stat-top"><span class="stat-label">BUSINESS WON</span><span class="stat-icon"><i class="bi bi-check2-circle"></i></span></div><div class="stat-value">{{ green }}</div><div class="stat-foot"><span class="health-dot green-dot"></span> Customer-accepted quotations</div></a>
+  <a class="stat-card stat-red" href="{{ url_for('clients', status='red') }}"><div class="stat-top"><span class="stat-label">AT RISK</span><span class="stat-icon"><i class="bi bi-shield-exclamation"></i></span></div><div class="stat-value">{{ red }}</div><div class="stat-foot"><span class="health-dot red-dot"></span> Manually flagged</div></a>
+</div>
+<div class="dashboard-grid">
+  <section class="panel relationship-panel">
+    <div class="panel-heading"><div><div class="section-kicker">COMMERCIAL JOURNEY</div><h2>Business pipeline mix</h2></div><a class="text-link" href="{{ url_for('clients') }}">View portfolio <i class="bi bi-arrow-up-right"></i></a></div>
+    <div class="relationship-chart-layout">
+      <div class="relationship-donut-wrap">
+        <div class="relationship-donut" role="img" aria-label="Company relationship category distribution" style="background: {{ donut_gradient }}"></div>
+        <div class="relationship-donut-center"><strong>{{ total }}</strong><span>Companies</span></div>
+      </div>
+      <div class="relationship-chart-legend">
+        {% for segment in relationship_segments %}
+        <div class="relationship-legend-row">
+          <span class="relationship-legend-dot" style="background: {{ segment.color }}"></span>
+          <span class="relationship-legend-label">{{ segment.label }}<small>{{ segment.percent }}%</small></span>
+          <strong>{{ segment.count }}</strong>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="panel-insight"><i class="bi bi-lightbulb"></i><span>Relationship categories assess the full company history. One customer-accepted quotation keeps a company Business Won while other quotations remain individually pending. At Risk is always manual.</span></div>
+  </section>
+  <section class="panel focus-panel">
+    <div class="panel-heading"><div><div class="section-kicker">YOUR PIPELINE</div><h2>Business activity</h2></div><span class="live-indicator"><i></i> LIVE OVERVIEW</span></div>
+    <div class="activity-metrics">
+      <div class="activity-metric"><span class="metric-icon blue-icon"><i class="bi bi-send-check"></i></span><div><strong>{{ pending_quote_count }}</strong><span>Quotations awaiting decision</span></div></div>
+      <div class="activity-metric"><span class="metric-icon green-icon"><i class="bi bi-trophy"></i></span><div><strong>{{ accepted_quote_count }}</strong><span>Customer-accepted quotations</span></div></div>
+      <div class="activity-metric"><span class="metric-icon amber-icon"><i class="bi bi-alarm"></i></span><div><strong>{{ overdue_count }}</strong><span>Overdue follow-ups</span></div></div>
+    </div>
+    <div class="quote-value-strip">
+      <div><span>Pending quotation value</span><strong>{% if pending_quote_values %}{% for currency, amount in pending_quote_values %}<span class="money-line">{{ currency }} {{ '{:,.2f}'.format(amount) }}</span>{% endfor %}{% else %}—{% endif %}</strong></div>
+      <div><span>Accepted quotation value</span><strong>{% if accepted_quote_values %}{% for currency, amount in accepted_quote_values %}<span class="money-line">{{ currency }} {{ '{:,.2f}'.format(amount) }}</span>{% endfor %}{% else %}—{% endif %}</strong></div>
+    </div>
+    {% if expired_quote_count %}<div class="expiry-alert"><i class="bi bi-clock-history"></i> {{ expired_quote_count }} quotation{{ '' if expired_quote_count == 1 else 's' }} past validity date</div>{% endif %}
+    {% if quotation_followups %}
+    <div class="quote-reminder-block">
+      <div class="quote-reminder-heading"><span>Quotation follow-up queue</span><small>{{ quotation_followups|length }} scheduled</small></div>
+      {% for quotation in quotation_followups %}
+      <a class="quote-reminder-row" href="{{ url_for('client_detail', client_id=quotation.client_id) }}#quotations">
+        <span class="quote-reminder-date {% if quotation.followup_date < today %}is-overdue{% endif %}">{{ quotation.followup_date.strftime('%d %b') }}</span>
+        <span class="quote-reminder-main"><strong>{{ quotation.client.company_name }}</strong><small>{{ quotation.subject }}{% if quotation.status == 'Rejected' %} · Rejected — follow-up{% endif %}</small></span>
+        <i class="bi bi-chevron-right"></i>
+      </a>
+      {% endfor %}
+    </div>
+    {% endif %}
+    <a class="subtle-link" href="{{ url_for('reports') }}">Explore portfolio insights <i class="bi bi-arrow-right"></i></a>
+  </section>
+</div>
+<div class="operations-overview-grid">
+  <section class="panel operations-summary-panel">
+    <div class="panel-heading"><div><div class="section-kicker">FINANCE & DELIVERY</div><h2>Operations snapshot</h2></div><span class="live-indicator"><i></i> CURRENT WORKLOAD</span></div>
+    <div class="operations-metric-grid">
+      <a class="operations-metric" href="{{ url_for('invoices') }}"><span class="operations-metric-icon"><i class="bi bi-receipt"></i></span><span><small>Outstanding invoices</small><strong>{{ outstanding_invoice_count }}</strong><em>{{ overdue_invoice_count }} overdue</em></span></a>
+      <a class="operations-metric" href="{{ url_for('jobs') }}"><span class="operations-metric-icon"><i class="bi bi-tools"></i></span><span><small>Active technical jobs</small><strong>{{ active_job_count }}</strong><em>{{ overdue_job_count }} past target date</em></span></a>
+      <a class="operations-metric" href="{{ url_for('services') }}"><span class="operations-metric-icon"><i class="bi bi-calendar2-check"></i></span><span><small>Service visits due</small><strong>{{ service_due_count }}</strong><em>Within next 30 days</em></span></a>
+      <a class="operations-metric" href="{{ url_for('services') }}"><span class="operations-metric-icon"><i class="bi bi-shield-check"></i></span><span><small>Active service contracts</small><strong>{{ active_contract_count }}</strong><em>{{ expiring_contract_count }} expiring soon</em></span></a>
+    </div>
+    <div class="operations-finance-strip"><div><small>Outstanding customer balances</small><strong>{% if outstanding_invoice_values %}{% for currency, amount in outstanding_invoice_values %}<span>{{ currency }} {{ '{:,.2f}'.format(amount) }}</span>{% endfor %}{% else %}No outstanding invoices{% endif %}</strong></div><div><small>Collections this month</small><strong>{% if collected_month_values %}{% for currency, amount in collected_month_values %}<span>{{ currency }} {{ '{:,.2f}'.format(amount) }}</span>{% endfor %}{% else %}No collections recorded{% endif %}</strong>{% if can_access('payments.view') %}<a class="text-link" href="{{ url_for('payments') }}">View payment ledger <i class="bi bi-arrow-up-right"></i></a>{% endif %}</div><div><small>Assets under management</small><strong>{{ active_asset_count }}</strong></div></div>
+  </section>
+  <section class="panel job-workload-panel">
+    <div class="panel-heading"><div><div class="section-kicker">TECHNICAL DELIVERY</div><h2>Job status mix</h2></div><a class="text-link" href="{{ url_for('jobs') }}">View jobs <i class="bi bi-arrow-up-right"></i></a></div>
+    <div class="job-status-chart">{% for state, count in job_status_rows %}<div class="job-status-chart-row"><div><span>{{ state }}</span><strong>{{ count }}</strong></div><div class="job-status-track"><span class="job-status-fill status-fill-{{ state|lower|replace(' ','-') }}" style="width: {{ (count / job_status_max * 100)|round(1) }}%"></span></div></div>{% endfor %}</div>
+  </section>
+</div>
+<div class="dashboard-grid operations-upcoming-grid">
+  <section class="panel followup-panel"><div class="panel-heading"><div><div class="section-kicker">SERVICE CALENDAR</div><h2>Upcoming service visits</h2></div><a class="text-link" href="{{ url_for('services') }}">View calendar <i class="bi bi-arrow-up-right"></i></a></div>
+    {% if upcoming_service_visits %}<div class="followup-list">{% for visit in upcoming_service_visits %}<a class="followup-item" href="{{ url_for('service_contract_detail', contract_id=visit.contract_id) }}"><span class="followup-calendar"><b>{{ visit.scheduled_date.strftime('%d') }}</b><small>{{ visit.scheduled_date.strftime('%b') }}</small></span><span class="followup-main"><strong>{{ visit.client.company_name }}</strong><small>{{ visit.contract.title }} · {{ visit.status }}</small></span><span class="status-pill">{{ visit.assigned_technical.full_name if visit.assigned_technical else 'Unassigned' }}</span></a>{% endfor %}</div>{% else %}<div class="empty-inline"><strong>No upcoming service visits</strong><span>Scheduled AMC and SLA visits will appear here.</span></div>{% endif %}
+  </section>
+  <section class="panel recent-panel"><div class="panel-heading"><div><div class="section-kicker">CUSTOMER RECEIVABLES</div><h2>Invoice collections</h2></div>{% if can_access('payments.view') %}<a class="text-link" href="{{ url_for('payments') }}">Payment ledger <i class="bi bi-arrow-up-right"></i></a>{% else %}<a class="text-link" href="{{ url_for('invoices') }}">Open invoices <i class="bi bi-arrow-up-right"></i></a>{% endif %}</div>
+    {% if outstanding_invoice_values %}<div class="finance-currency-list">{% for currency, amount in outstanding_invoice_values %}<div><span>{{ currency }} outstanding</span><strong>{{ '{:,.2f}'.format(amount) }}</strong></div>{% endfor %}</div><p class="small text-muted mt-3 mb-0">{{ overdue_invoice_count }} invoice{{ '' if overdue_invoice_count == 1 else 's' }} are past the payment due date.</p>{% else %}<div class="empty-inline"><strong>No outstanding invoice balances</strong><span>Issued invoices with unpaid balances will appear here.</span></div>{% endif %}
+  </section>
+</div>
+{% if can_view_management_analytics %}
+<div class="dashboard-grid management-intelligence-grid">
+  <section class="panel management-finance-panel">
+    <div class="panel-heading"><div><div class="section-kicker">MANAGEMENT FINANCIAL INTELLIGENCE</div><h2>Finance & collections</h2></div><a class="text-link" href="{{ url_for('payments') }}">Payment ledger <i class="bi bi-arrow-up-right"></i></a></div>
+    <div class="management-finance-kpis">
+      <a href="{{ url_for('invoices') }}"><small>Outstanding invoices</small><strong>{{ outstanding_invoice_count }}</strong><em>{{ overdue_invoice_count }} overdue</em></a>
+      <a href="{{ url_for('payments') }}"><small>Receipts recorded this month</small><strong>{{ collected_month_payment_count }}</strong><em>Advance and later payments</em></a>
+      <a href="{{ url_for('inventory') }}"><small>Inventory catalogue</small><strong>{{ total_inventory_items }}</strong><em>{{ low_stock_items|length }} low stock</em></a>
+      <a href="{{ url_for('purchase_orders') }}"><small>Open purchase orders</small><strong>{{ active_purchase_order_count }}</strong><em>Ordered / partially received</em></a>
+    </div>
+    <div class="finance-currency-list mt-3">{% for currency, amount in outstanding_invoice_values %}<div><span>{{ currency }} outstanding receivables</span><strong>{{ '{:,.2f}'.format(amount) }}</strong></div>{% endfor %}{% for currency, amount in collected_month_values %}<div><span>{{ currency }} collected this month</span><strong>{{ '{:,.2f}'.format(amount) }}</strong></div>{% endfor %}</div>
+  </section>
+  <section class="panel collection-trend-panel">
+    <div class="panel-heading"><div><div class="section-kicker">CASH COLLECTION TREND</div><h2>Monthly LKR collections</h2></div><span class="live-indicator"><i></i> LAST 6 MONTHS</span></div>
+    {% set max_collection = monthly_collection_chart|map(attribute='lkr')|max if monthly_collection_chart else 0 %}
+    <div class="collection-bars">{% for month in monthly_collection_chart %}<div class="collection-bar-column"><strong>{{ '{:,.0f}'.format(month.lkr) }}</strong><div class="collection-bar-track"><span style="height: {{ (month.lkr / max_collection * 100) if max_collection else 0 }}%"></span></div><small>{{ month.label }}</small></div>{% endfor %}</div>
+    <p class="form-hint mt-2">LKR is shown separately. Other currencies remain visible in the finance summary and are not converted or combined.</p>
+  </section>
+</div>
+<div class="dashboard-grid management-operations-grid">
+  <section class="panel management-stock-panel"><div class="panel-heading"><div><div class="section-kicker">INVENTORY CONTROL</div><h2>Stock requiring attention</h2></div><a class="text-link" href="{{ url_for('inventory') }}">Open inventory <i class="bi bi-arrow-up-right"></i></a></div>{% if inventory_value_rows %}<div class="finance-currency-list mb-3">{% for currency, value in inventory_value_rows %}<div><span>{{ currency }} inventory value at average cost</span><strong>{{ '{:,.2f}'.format(value) }}</strong></div>{% endfor %}</div>{% endif %}{% if low_stock_items %}<div class="low-stock-list">{% for item in low_stock_items %}<div class="low-stock-line"><span><strong>{{ item.name }}</strong><small>{{ item.sku or item.category or 'Stock item' }}</small></span><b>{{ item.stock_qty }} / {{ item.minimum_stock }} {{ item.unit }}</b></div>{% endfor %}</div>{% else %}<div class="empty-inline"><strong>Stock levels look healthy</strong><span>No active item is currently at or below its minimum level.</span></div>{% endif %}</section>
+  <section class="panel management-profit-panel"><div class="panel-heading"><div><div class="section-kicker">PROJECT COST CONTROL</div><h2>Estimated gross profitability</h2></div><a class="text-link" href="{{ url_for('profitability') }}">Project analysis <i class="bi bi-arrow-up-right"></i></a></div>{% if profitability_summaries %}<div class="profit-summary-list">{% for summary in profitability_summaries %}<div class="profit-summary-line"><span><strong>{{ summary.currency }}</strong><small>Revenue {{ '{:,.2f}'.format(summary.revenue) }} · Cost {{ '{:,.2f}'.format(summary.cost) }}</small></span><b class="{% if summary.profit >= 0 %}text-success{% else %}text-danger{% endif %}">{{ '{:,.2f}'.format(summary.profit) }}</b></div>{% endfor %}</div>{% else %}<div class="empty-inline"><strong>No project costing data yet</strong><span>Record labour, transport and other costs on a job. Inventory issues linked to jobs are added automatically.</span></div>{% endif %}</section>
+  <section class="panel management-task-panel"><div class="panel-heading"><div><div class="section-kicker">TEAM ACTIONS</div><h2>Tasks & employee workload</h2></div><a class="text-link" href="{{ url_for('tasks') }}">Open tasks <i class="bi bi-arrow-up-right"></i></a></div><div class="task-summary-strip"><div><strong>{{ open_work_task_count }}</strong><small>Open tasks</small></div><div><strong class="text-danger">{{ overdue_work_task_count }}</strong><small>Overdue tasks</small></div><div><strong>{{ my_open_task_count }}</strong><small>Assigned to me</small></div></div>{% if upcoming_work_tasks %}<div class="upcoming-task-mini-list">{% for task in upcoming_work_tasks %}<div><span><strong>{{ task.title }}</strong><small>{{ task.assigned_to.full_name if task.assigned_to else 'Unassigned' }}</small></span><b>{{ task.due_date.strftime('%d %b') if task.due_date else 'No date' }}</b></div>{% endfor %}</div>{% endif %}<a class="subtle-link" href="{{ url_for('team_performance') }}">View employee workload <i class="bi bi-arrow-right"></i></a></section>
+</div>
+{% endif %}
+<div class="dashboard-grid lower-grid">
+  <section class="panel followup-panel">
+    <div class="panel-heading"><div><div class="section-kicker">STAY ONE STEP AHEAD</div><h2>Upcoming follow-ups</h2></div><span class="panel-count">{{ followups|length }} scheduled</span></div>
+    {% if followups %}
+    <div class="followup-list">
+      {% for client in followups %}
+      <a class="followup-item" href="{{ url_for('client_detail', client_id=client.id) }}">
+        <span class="followup-calendar"><b>{{ client.next_followup_date.strftime('%d') if client.next_followup_date else '—' }}</b><small>{{ client.next_followup_date.strftime('%b') if client.next_followup_date else '' }}</small></span>
+        <span class="followup-main"><strong>{{ client.company_name }}</strong><small>{{ client.next_followup_note or 'Follow-up reminder' }}</small></span>
+        <span class="status-pill status-{{ client.relationship_status }}">{{ client.relationship_status|category_label }}</span>
+        <i class="bi bi-chevron-right followup-arrow"></i>
+      </a>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty-inline"><span class="empty-icon"><i class="bi bi-calendar2-check"></i></span><strong>No follow-ups scheduled</strong><span>Add a follow-up date to a client profile to see it here.</span></div>
+    {% endif %}
+  </section>
+  <section class="panel recent-panel">
+    <div class="panel-heading"><div><div class="section-kicker">NEW CONNECTIONS</div><h2>Recently added</h2></div><a class="text-link" href="{{ url_for('clients') }}">All clients <i class="bi bi-arrow-up-right"></i></a></div>
+    {% if recent_clients %}
+    <div class="recent-list">
+      {% for client in recent_clients %}
+      <a class="recent-item" href="{{ url_for('client_detail', client_id=client.id) }}"><span class="company-avatar">{{ client.company_name[:1]|upper }}</span><span class="recent-main"><strong>{{ client.company_name }}</strong><small>{{ client.industry or 'Industry not specified' }}</small></span><span class="status-pill status-{{ client.relationship_status }}">{{ client.relationship_status|category_label }}</span></a>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty-inline"><span class="empty-icon"><i class="bi bi-buildings"></i></span><strong>Your portfolio starts here</strong><span>Add the first company after your introductory meeting.</span><a href="{{ url_for('new_client') }}" class="text-link mt-2">Add first client <i class="bi bi-arrow-right"></i></a></div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

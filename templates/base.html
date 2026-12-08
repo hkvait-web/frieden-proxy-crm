@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en"{% if current_user.is_authenticated %} class="auth-session-pending"{% endif %}>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101112">
+  <title>{% block title %}FRIEDEN PROXY · Client Relationships{% endblock %}</title>
+  <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='favicon.ico') }}?v=2">
+  <link rel="icon" type="image/png" sizes="64x64" href="{{ url_for('static', filename='favicon-64.png') }}?v=2">
+  <link rel="apple-touch-icon" href="{{ url_for('static', filename='favicon-256.png') }}?v=2">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+  <link href="{{ url_for('static', filename='app.css') }}?v=16" rel="stylesheet">
+  {% block head %}{% endblock %}
+  {% if current_user.is_authenticated %}
+  <style>html.auth-session-pending body{visibility:hidden}</style>
+  <script>
+  (function () {
+    const expectedTabToken = {{ session.get('fp_tab_token', '')|tojson }};
+    const bootstrapPending = {{ session.get('fp_tab_bootstrap_pending', false)|tojson }};
+    const csrfToken = {{ csrf_token()|tojson }};
+    const activateUrl = {{ url_for('activate_tab_session')|tojson }};
+    const invalidateUrl = {{ url_for('invalidate_tab_session')|tojson }};
+    const loginUrl = {{ url_for('login')|tojson }};
+    const storageKey = 'frieden_proxy_active_tab';
+    const revealApp = () => document.documentElement.classList.remove('auth-session-pending');
+    const postSessionAction = (url) => fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: {'X-CSRFToken': csrfToken, 'Accept': 'application/json'}
+    });
+
+    // sessionStorage is isolated to the current browser tab and is cleared when
+    // the tab is closed. A fresh tab cannot reuse the previous tab's CRM login.
+    let storedTabToken = '';
+    try { storedTabToken = sessionStorage.getItem(storageKey) || ''; } catch (_) { /* fail closed below */ }
+
+    if (!expectedTabToken) {
+      postSessionAction(invalidateUrl).finally(() => location.replace(loginUrl));
+      return;
+    }
+    if (storedTabToken === expectedTabToken) {
+      if (bootstrapPending) {
+        postSessionAction(activateUrl).then((response) => {
+          if (!response.ok) throw new Error('Could not activate session tab');
+          revealApp();
+        }).catch(() => revealApp());
+      } else {
+        revealApp();
+      }
+      return;
+    }
+    if (bootstrapPending) {
+      try { sessionStorage.setItem(storageKey, expectedTabToken); }
+      catch (_) {
+        postSessionAction(invalidateUrl).finally(() => location.replace(loginUrl));
+        return;
+      }
+      postSessionAction(activateUrl).then((response) => {
+        if (!response.ok) throw new Error('Could not activate session tab');
+        revealApp();
+      }).catch(() => {
+        try { sessionStorage.removeItem(storageKey); } catch (_) { /* ignored */ }
+        revealApp();
+      });
+      return;
+    }
+    postSessionAction(invalidateUrl).finally(() => {
+      try { sessionStorage.removeItem(storageKey); } catch (_) { /* ignored */ }
+      location.replace(loginUrl);
+    });
+  })();
+  </script>
+  {% endif %}
+</head>
+<body>
+{% if not current_user.is_authenticated %}
+<div class="page-loader loader-visible" id="pageLoader" aria-hidden="false">
+  <div class="loader-content">
+    <span class="loader-mark"><img src="{{ url_for('static', filename='frieden_proxy_logo.png') }}" alt="FRIEDEN PROXY"></span>
+    <span class="loader-orbit orbit-a"></span><span class="loader-orbit orbit-b"></span>
+    <span class="loader-caption">SECURE <i></i> CONNECT <i></i> EVOLVE</span>
+    <span class="loader-track"><span></span></span>
+  </div>
+</div>
+{% endif %}
+{% if current_user.is_authenticated %}
+<div class="app-shell">
+  <aside class="sidebar" id="sidebar">
+    <a class="brand-lockup" href="{{ url_for('dashboard') }}" aria-label="Frieden Proxy dashboard">
+      <img class="brand-wordmark" src="{{ url_for('static', filename='frieden_proxy_wordmark.png') }}" alt="FRIEDEN PROXY — Secure. Connect. Evolve.">
+    </a>
+    <div class="workspace-label">WORKSPACE</div>
+    <nav class="side-nav">
+      {% if can_access('dashboard.view') %}<a class="nav-link-custom {% if request.endpoint == 'dashboard' %}active{% endif %}" href="{{ url_for('dashboard') }}"><i class="bi bi-grid-1x2"></i><span>Overview</span></a>{% endif %}
+      {% if can_access('clients.view') %}<a class="nav-link-custom {% if request.endpoint in ['clients','new_client','client_detail','edit_client'] %}active{% endif %}" href="{{ url_for('clients') }}"><i class="bi bi-buildings"></i><span>Client portfolio</span><span class="nav-count">{{ (clients_count or 0) }}</span></a>{% endif %}
+      {% if can_access('quotations.view') %}<a class="nav-link-custom {% if request.endpoint in ['quotations','new_quotation','quotation_detail','edit_quotation','mark_quotation_sent','quotation_pdf'] %}active{% endif %}" href="{{ url_for('quotations') }}"><i class="bi bi-file-earmark-text"></i><span>Quotations</span></a>{% endif %}
+      {% if can_access('invoices.view') %}<a class="nav-link-custom {% if request.endpoint in ['invoices','new_invoice','invoice_detail','invoice_pdf'] %}active{% endif %}" href="{{ url_for('invoices') }}"><i class="bi bi-receipt"></i><span>Invoices</span></a>{% endif %}
+      {% if can_access('payments.view') %}<a class="nav-link-custom {% if request.endpoint in ['payments','payment_receipt'] %}active{% endif %}" href="{{ url_for('payments') }}"><i class="bi bi-cash-stack"></i><span>Payments</span></a>{% endif %}
+      {% if can_access('jobs.view_all') or can_access('jobs.view_assigned') %}<a class="nav-link-custom {% if request.endpoint in ['jobs','job_detail'] %}active{% endif %}" href="{{ url_for('jobs') }}"><i class="bi bi-briefcase"></i><span>{{ 'Jobs & Projects' if can_access('jobs.view_all') else 'My assigned jobs' }}</span></a>{% endif %}
+      {% if can_access('services.view_all') or can_access('services.view_assigned') %}<a class="nav-link-custom {% if request.endpoint in ['services','new_service_contract','service_contract_detail'] %}active{% endif %}" href="{{ url_for('services') }}"><i class="bi bi-calendar2-check"></i><span>Services & AMC</span></a>{% endif %}
+      {% if can_access('assets.view') or can_access('assets.manage') or can_access('assets.view_assigned') %}<a class="nav-link-custom {% if request.endpoint == 'assets' %}active{% endif %}" href="{{ url_for('assets') }}"><i class="bi bi-hdd-stack"></i><span>Assets & Devices</span></a>{% endif %}
+      {% if can_access('inventory.view') or can_access('inventory.manage') %}<a class="nav-link-custom {% if request.endpoint == 'inventory' %}active{% endif %}" href="{{ url_for('inventory') }}"><i class="bi bi-box-seam"></i><span>Inventory & stock</span></a>{% endif %}
+      {% if can_access('inventory.purchase') %}<a class="nav-link-custom {% if request.endpoint == 'purchase_orders' %}active{% endif %}" href="{{ url_for('purchase_orders') }}"><i class="bi bi-cart-check"></i><span>Purchase orders</span></a>{% endif %}
+      {% if can_access('costs.view') %}<a class="nav-link-custom {% if request.endpoint == 'profitability' %}active{% endif %}" href="{{ url_for('profitability') }}"><i class="bi bi-currency-exchange"></i><span>Project profitability</span></a>{% endif %}
+      {% if can_access('documents.view_all') or can_access('documents.view_assigned') %}<a class="nav-link-custom {% if request.endpoint in ['documents','document_download'] %}active{% endif %}" href="{{ url_for('documents') }}"><i class="bi bi-folder2-open"></i><span>Document library</span></a>{% endif %}
+      {% if can_access('tasks.view_all') or can_access('tasks.view_assigned') %}<a class="nav-link-custom {% if request.endpoint in ['tasks','update_work_task_status'] %}active{% endif %}" href="{{ url_for('tasks') }}"><i class="bi bi-list-task"></i><span>{{ 'Tasks & follow-ups' if can_access('tasks.view_all') else 'My tasks' }}</span></a>{% endif %}
+      {% if can_access('reports.view') %}<a class="nav-link-custom {% if request.endpoint == 'reports' %}active{% endif %}" href="{{ url_for('reports') }}"><i class="bi bi-graph-up-arrow"></i><span>Insights & reports</span></a>{% endif %}
+    </nav>
+    {% if current_user.role == 'owner' or can_access('users.permissions_manage') or can_access('clients.view') %}
+    <div class="workspace-label nav-lower-label">MANAGEMENT</div>
+    <nav class="side-nav">
+      {% if current_user.role == 'owner' %}<a class="nav-link-custom {% if request.endpoint == 'accounts' %}active{% endif %}" href="{{ url_for('accounts') }}"><i class="bi bi-shield-lock"></i><span>Access control</span></a>{% endif %}
+      {% if can_access('users.permissions_manage') %}<a class="nav-link-custom {% if request.endpoint == 'manage_team_permissions' %}active{% endif %}" href="{{ url_for('manage_team_permissions') }}"><i class="bi bi-person-lock"></i><span>Individual permissions</span></a>{% endif %}
+      {% if can_access('employees.performance.view') %}<a class="nav-link-custom {% if request.endpoint == 'team_performance' %}active{% endif %}" href="{{ url_for('team_performance') }}"><i class="bi bi-people"></i><span>Employee workload</span></a>{% endif %}
+      {% if can_access('clients.view') %}<a class="nav-link-custom {% if request.args.get('status') == 'new' %}active{% endif %}" href="{{ url_for('clients') }}?status=new"><i class="bi bi-stars"></i><span>New leads</span></a>{% endif %}
+      {% if can_access('clients.view') %}<a class="nav-link-custom {% if request.args.get('status') == 'yellow' %}active{% endif %}" href="{{ url_for('clients') }}?status=yellow"><i class="bi bi-send-check"></i><span>Quotation follow-ups</span></a>{% endif %}
+    </nav>
+    {% endif %}
+    <div class="workspace-label nav-lower-label">ACCOUNT</div>
+    <nav class="side-nav">
+      <a class="nav-link-custom {% if request.endpoint == 'change_password' %}active{% endif %}" href="{{ url_for('change_password') }}"><i class="bi bi-key"></i><span>Change password</span></a>
+    </nav>
+    <div class="sidebar-bottom">
+      <div class="sidebar-note"><span class="note-orb"><i class="bi bi-shield-check"></i></span><div><strong>Secure by design.</strong><small>Private client intelligence for stronger business relationships.</small></div></div>
+      <div class="user-mini">
+        {% if current_user.avatar_data %}<img class="avatar profile-avatar-image" src="{{ url_for('profile_avatar', user_id=current_user.id) }}" alt="Profile picture">{% else %}<span class="avatar">{{ current_user.full_name[:1]|upper }}</span>{% endif %}
+        <span class="user-mini-copy"><strong>{{ current_user.full_name }}</strong><small>{{ role_labels.get(current_user.role, 'Authorised user') }}</small></span>
+        <form method="post" action="{{ url_for('logout') }}" class="ms-auto">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="icon-button logout-button" type="submit" title="Sign out" aria-label="Sign out"><i class="bi bi-box-arrow-right"></i></button>
+        </form>
+      </div>
+    </div>
+  </aside>
+  <button class="sidebar-backdrop" id="sidebarBackdrop" type="button" aria-label="Close navigation menu" tabindex="-1"></button>
+  <main class="main-area">
+    <header class="topbar">
+      <button class="mobile-menu icon-button" id="mobileMenu" type="button" aria-label="Open navigation menu" aria-controls="sidebar" aria-expanded="false"><i class="bi bi-list"></i></button>
+      <div class="topbar-context"><span class="eyebrow">FRIEDEN PROXY · CLIENT INTELLIGENCE</span><span class="topbar-divider">/</span><span>{% block crumb %}Workspace{% endblock %}</span></div>
+      <div class="topbar-right">
+        {% if can_access('notifications.view') %}<a class="topbar-notification" href="{{ url_for('notifications') }}" aria-label="Notifications"><i class="bi bi-bell"></i>{% if unread_notifications_count %}<span>{{ unread_notifications_count if unread_notifications_count < 100 else '99+' }}</span>{% endif %}</a>{% endif %}
+        <span class="today-label" aria-label="Workspace date"><span class="date-chip-icon"><i class="bi bi-calendar3"></i></span><span class="date-chip-copy"><small>WORKSPACE DATE</small><strong>{{ today.strftime('%d %b %Y') }}</strong></span></span>
+        <div class="dropdown profile-menu-wrap">
+          <button class="topbar-profile-button dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Open profile and sign-out menu">
+            {% if current_user.avatar_data %}<img class="topbar-avatar profile-avatar-image" src="{{ url_for('profile_avatar', user_id=current_user.id) }}" alt="Profile picture">{% else %}<span class="topbar-avatar">{{ current_user.full_name[:1]|upper }}</span>{% endif %}
+            <span class="profile-button-copy"><strong>{{ current_user.full_name.split(' ')[0] }}</strong><small>{{ role_labels.get(current_user.role, 'User') }}</small></span>
+            <i class="bi bi-chevron-down profile-chevron"></i>
+          </button>
+          <div class="dropdown-menu dropdown-menu-end profile-dropdown">
+            <div class="profile-dropdown-heading"><strong>{{ current_user.full_name }}</strong><small>{{ current_user.email }}</small></div>
+            <a class="dropdown-item" href="{{ url_for('account_profile') }}"><i class="bi bi-person-circle"></i> My profile & picture</a>
+            <a class="dropdown-item" href="{{ url_for('change_password') }}"><i class="bi bi-key"></i> Change password</a>
+            <div class="dropdown-divider"></div>
+            <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="dropdown-item profile-logout" type="submit"><i class="bi bi-box-arrow-right"></i> Sign out</button></form>
+          </div>
+        </div>
+      </div>
+    </header>
+    <div class="content-wrap">
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          <div class="flash-stack">
+          {% for category, message in messages %}
+            <div class="alert alert-{{ category }} alert-dismissible fade show" role="alert">{{ message }}<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button></div>
+          {% endfor %}
+          </div>
+        {% endif %}
+      {% endwith %}
+      {% block content %}{% endblock %}
+      <footer class="app-footer"><span>© {{ current_year }} FRIEDEN PROXY (PVT) LTD</span><span>SECURE. CONNECT. EVOLVE.</span></footer>
+    </div>
+  </main>
+</div>
+{% else %}
+<div class="auth-shell">
+  <div class="auth-top-brand"><img class="brand-full-logo" src="{{ url_for('static', filename='frieden_proxy_logo.png') }}" alt="FRIEDEN PROXY — Secure. Connect. Evolve."></div>
+  <div class="auth-background-orb orb-one"></div><div class="auth-background-orb orb-two"></div>
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}<div class="auth-flashes">{% for category, message in messages %}<div class="alert alert-{{ category }}">{{ message }}</div>{% endfor %}</div>{% endif %}
+  {% endwith %}
+  {% block auth_content %}{% endblock %}
+  <div class="auth-footer">TECHNOLOGY · SECURITY · IT INFRASTRUCTURE SOLUTIONS</div>
+</div>
+{% endif %}
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=3"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

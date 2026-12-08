@@ -1,0 +1,40 @@
+{% extends 'base.html' %}
+{% block title %}Quotations · FRIEDEN PROXY{% endblock %}
+{% block crumb %}Quotations{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div><div class="section-kicker">SALES & COMMERCIAL MANAGEMENT</div><h1>Quotation <em>workspace.</em></h1><p>Create branded quotations, manage approvals and track customer decisions in one place.</p></div>
+  <div class="heading-actions">{% if can_access('quotations.create') %}<a class="btn btn-primary-custom" href="{{ url_for('new_quotation') }}"><i class="bi bi-plus-lg"></i> Create quotation</a>{% endif %}</div>
+</div>
+<div class="quote-kpi-grid">
+  <a class="quote-kpi" href="{{ url_for('quotations', status='Draft') }}"><span class="quote-kpi-icon"><i class="bi bi-file-earmark"></i></span><span class="quote-kpi-label">Drafts</span><strong>{{ counts['Draft'] }}</strong></a>
+  <a class="quote-kpi quote-kpi-amber" href="{{ url_for('quotations', status='Pending Approval') }}"><span class="quote-kpi-icon"><i class="bi bi-hourglass-split"></i></span><span class="quote-kpi-label">Pending approval</span><strong>{{ counts['Pending Approval'] }}</strong></a>
+  <a class="quote-kpi quote-kpi-blue" href="{{ url_for('quotations', status='Sent to Customer') }}"><span class="quote-kpi-icon"><i class="bi bi-send"></i></span><span class="quote-kpi-label">Sent to customer</span><strong>{{ counts['Sent to Customer'] }}</strong></a>
+  <a class="quote-kpi quote-kpi-green" href="{{ url_for('quotations', status='Accepted') }}"><span class="quote-kpi-icon"><i class="bi bi-check-circle"></i></span><span class="quote-kpi-label">Accepted</span><strong>{{ counts['Accepted'] }}</strong></a>
+  <a class="quote-kpi quote-kpi-red" href="{{ url_for('quotations', status='Rejected') }}"><span class="quote-kpi-icon"><i class="bi bi-x-circle"></i></span><span class="quote-kpi-label">Rejected</span><strong>{{ counts['Rejected'] }}</strong></a>
+</div>
+<div class="portfolio-toolbar">
+  <form class="search-box" method="get" action="{{ url_for('quotations') }}"><i class="bi bi-search"></i><input type="search" name="q" value="{{ search }}" placeholder="Search quotation number, project or customer..."><input type="hidden" name="status" value="{{ selected_status }}"><button type="submit" aria-label="Search"><i class="bi bi-arrow-right"></i></button></form>
+  <form class="filter-controls" method="get" action="{{ url_for('quotations') }}"><input type="hidden" name="q" value="{{ search }}"><select class="form-select" name="status" onchange="this.form.submit()"><option value="">All quotation statuses</option>{% for value in statuses %}<option value="{{ value }}" {% if selected_status == value %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></form>
+</div>
+<div class="table-panel quotation-table-panel">
+  {% if quotations %}
+  <div class="table-responsive"><table class="table portfolio-table align-middle"><thead><tr><th>QUOTATION</th><th>CUSTOMER</th><th>PROJECT</th><th>VALUE</th><th>STATUS</th><th>VALID UNTIL</th><th>PREPARED BY</th><th></th></tr></thead><tbody>
+  {% for q in quotations %}
+  <tr>
+    <td><a class="quote-ref-link" href="{{ url_for('quotation_detail', quotation_id=q.id) }}">{{ q.display_ref }}</a><small class="cell-secondary">{{ q.created_at.strftime('%d %b %Y') }}</small></td>
+    <td><span class="cell-primary">{{ q.client.company_name }}</span><small class="cell-secondary">{{ q.customer_email_snapshot or q.client.contact_email or 'No email' }}</small></td>
+    <td><span class="cell-primary">{{ q.subject }}</span></td>
+    <td><strong>{{ q.currency }} {{ '{:,.2f}'.format(q.amount or 0) }}</strong></td>
+    <td><span class="quote-status quote-status-{{ q.display_status|lower|replace(' ', '-') }}">{{ q.display_status }}</span></td>
+    <td>{{ q.valid_until.strftime('%d %b %Y') if q.valid_until else '—' }}</td>
+    <td>{{ q.prepared_by_display }}</td>
+    <td><a class="row-action" href="{{ url_for('quotation_detail', quotation_id=q.id) }}"><i class="bi bi-arrow-up-right"></i></a></td>
+  </tr>
+  {% endfor %}
+  </tbody></table></div>
+  {% else %}
+  <div class="empty-state"><span class="empty-icon"><i class="bi bi-file-earmark-text"></i></span><h3>No quotations found</h3><p>{% if search or selected_status %}Try a different search or filter.{% else %}Create the first quotation for a customer to begin your commercial pipeline.{% endif %}</p>{% if can_access('quotations.create') %}<a href="{{ url_for('new_quotation') }}" class="btn btn-primary-custom"><i class="bi bi-plus-lg"></i> Create quotation</a>{% endif %}</div>
+  {% endif %}
+</div>
+{% endblock %}

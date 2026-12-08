@@ -1,0 +1,90 @@
+{% extends 'base.html' %}
+{% block title %}Create invoice · FRIEDEN PROXY{% endblock %}
+{% block crumb %}<a href="{{ url_for('invoices') }}">Invoices</a> <span class="crumb-slash">/</span> New invoice{% endblock %}
+{% block content %}
+<div class="detail-back-row"><a class="back-link" href="{{ url_for('invoices') }}"><i class="bi bi-arrow-left"></i> Back to invoices</a></div>
+<div class="page-heading"><div><div class="section-kicker">BILLING DOCUMENT</div><h1>Create an <em>invoice.</em></h1><p>The invoice number is generated automatically. The PDF follows the supplied FRIEDEN PROXY invoice layout.</p></div></div>
+{% if quotes %}
+<section class="panel quote-form-section mb-3"><div class="panel-heading"><div><div class="section-kicker">OPTIONAL · START FROM WON BUSINESS</div><h2>Import an accepted quotation</h2></div></div>
+  <div class="field-group"><label class="form-label" for="sourceQuotePicker">Accepted quotation</label><select class="form-select" id="sourceQuotePicker"><option value="">Create a standalone invoice</option>{% for q in quotes %}<option value="{{ q.id }}" {% if selected_quote and selected_quote.id == q.id %}selected{% endif %}>{{ q.display_ref }} · {{ q.client.company_name }} · {{ q.subject }} · {{ q.currency }} {{ '{:,.2f}'.format(q.amount or 0) }}</option>{% endfor %}</select><small class="form-text">Selecting an accepted quotation pre-fills the customer, generated Project ID and line items. The customer's PO number is filled only when it has already been recorded in the linked job; it cannot be guessed by the CRM.</small></div>
+</section>
+{% endif %}
+<form method="post" class="quote-form-layout" id="invoiceForm">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="quotation_id" value="{{ selected_quote.id if selected_quote else form_data.get('quotation_id','') }}">
+  <section class="panel quote-form-section">
+    <div class="panel-heading"><div><div class="section-kicker">01 · BILL TO</div><h2>Customer & project</h2></div></div>
+    <div class="form-grid">
+      <div class="field-group field-span-2"><label class="form-label">Customer / company <span>*</span></label><select class="form-select" name="client_id" id="invoiceClient" required><option value="">Select a customer</option>{% for client in clients %}<option value="{{ client.id }}" data-name="{{ client.company_name|e }}" data-address="{{ client.address|e }}" data-contact="{{ client.contact_name|e }}" data-phone="{{ (client.contact_phone or client.company_phone or '')|e }}" {% if (selected_quote and selected_quote.client_id == client.id) or (form_data.get('client_id')|string == client.id|string) %}selected{% endif %}>{{ client.company_name }}</option>{% endfor %}</select></div>
+      <div class="field-group"><label class="form-label">Customer name for invoice</label><input class="form-control" name="bill_to_name" id="billToName" value="{{ form_data.get('bill_to_name', selected_quote.customer_name_snapshot if selected_quote else '') }}" placeholder="Customer / legal company name"></div>
+      <div class="field-group"><label class="form-label">Contact person</label><input class="form-control" name="contact_person" id="billContact" value="{{ form_data.get('contact_person', selected_quote.customer_contact_snapshot if selected_quote else '') }}"></div>
+      <div class="field-group field-span-2"><label class="form-label">Billing address</label><textarea class="form-control" name="billing_address" id="billAddress" rows="2">{{ form_data.get('billing_address', selected_quote.customer_address_snapshot if selected_quote else '') }}</textarea></div>
+      <div class="field-group"><label class="form-label">Contact number</label><input class="form-control" name="contact_number" id="billPhone" value="{{ form_data.get('contact_number', selected_quote.customer_phone_snapshot if selected_quote else '') }}"></div>
+      <div class="field-group"><label class="form-label">Project / service <span>*</span></label><input class="form-control" name="project_name" required value="{{ form_data.get('project_name', selected_quote.subject if selected_quote else '') }}"></div>
+    </div>
+  </section>
+  <section class="panel quote-form-section">
+    <div class="panel-heading"><div><div class="section-kicker">02 · INVOICE DETAILS</div><h2>Dates & references</h2></div></div>
+    <div class="form-grid">
+      <div class="field-group"><label class="form-label">Invoice date</label><input class="form-control" type="date" name="invoice_date" value="{{ form_data.get('invoice_date', today.isoformat()) }}"></div>
+      <div class="field-group"><label class="form-label">Payment due date</label><input class="form-control" type="date" name="due_date" value="{{ form_data.get('due_date','') }}"></div>
+      <div class="field-group"><label class="form-label">Customer PO number</label><input class="form-control" name="po_number" id="invoicePONumber" value="{{ form_data.get('po_number', selected_project.po_number if selected_project else '') }}"><small class="form-text">Auto-filled when the customer's PO number has been recorded in the job.</small></div>
+      <div class="field-group"><label class="form-label">Project ID</label><input class="form-control" name="project_reference" id="invoiceProjectReference" value="{{ form_data.get('project_reference', selected_project.reference if selected_project else '') }}" readonly><small class="form-text">Generated automatically from the accepted project.</small></div>
+      <div class="field-group"><label class="form-label">Currency</label><select class="form-select" name="currency"><option value="LKR" {% if form_data.get('currency', selected_quote.currency if selected_quote else 'LKR') == 'LKR' %}selected{% endif %}>LKR</option><option value="USD" {% if form_data.get('currency', selected_quote.currency if selected_quote else 'LKR') == 'USD' %}selected{% endif %}>USD</option><option value="EUR" {% if form_data.get('currency', selected_quote.currency if selected_quote else 'LKR') == 'EUR' %}selected{% endif %}>EUR</option><option value="GBP" {% if form_data.get('currency', selected_quote.currency if selected_quote else 'LKR') == 'GBP' %}selected{% endif %}>GBP</option></select></div>
+    </div>
+  </section>
+  <section class="panel quote-form-section">
+    <div class="panel-heading"><div><div class="section-kicker">03 · ITEMISED BILLING</div><h2>Invoice items</h2></div><button type="button" class="btn btn-secondary-custom btn-sm" id="addInvoiceItem"><i class="bi bi-plus-lg"></i> Add item</button></div>
+    <div id="invoiceItemsEditor">
+      {% set invoice_descriptions = form_data.getlist('item_description[]') if form_data and form_data.getlist is defined else [] %}
+      {% if invoice_descriptions %}
+        {% for description in invoice_descriptions %}
+        <div class="quote-item-row invoice-item-row"><div class="quote-item-description"><label class="form-label">Description</label><input class="form-control" name="item_description[]" required value="{{ description }}"></div><div><label class="form-label">Quantity</label><input class="form-control invoice-calc" name="item_quantity[]" type="number" min="0.01" step="0.01" value="{{ form_data.getlist('item_quantity[]')[loop.index0] if form_data.getlist is defined and loop.index0 < form_data.getlist('item_quantity[]')|length else '1' }}" required></div><div><label class="form-label">Rate</label><input class="form-control invoice-calc" name="item_unit_price[]" type="number" min="0" step="0.01" value="{{ form_data.getlist('item_unit_price[]')[loop.index0] if form_data.getlist is defined and loop.index0 < form_data.getlist('item_unit_price[]')|length else '0' }}" required></div><button type="button" class="quote-item-remove" aria-label="Remove item"><i class="bi bi-trash3"></i></button></div>
+        {% endfor %}
+      {% elif selected_quote and selected_quote.items %}
+        {% for item in selected_quote.items %}
+        <div class="quote-item-row invoice-item-row"><div class="quote-item-description"><label class="form-label">Description</label><input class="form-control" name="item_description[]" required value="{{ item.description }}"></div><div><label class="form-label">Quantity</label><input class="form-control invoice-calc" name="item_quantity[]" type="number" min="0.01" step="0.01" value="{{ item.quantity }}" required></div><div><label class="form-label">Rate</label><input class="form-control invoice-calc" name="item_unit_price[]" type="number" min="0" step="0.01" value="{{ item.unit_price }}" required></div><button type="button" class="quote-item-remove" aria-label="Remove item"><i class="bi bi-trash3"></i></button></div>
+        {% endfor %}
+      {% else %}
+        <div class="quote-item-row invoice-item-row"><div class="quote-item-description"><label class="form-label">Description</label><input class="form-control" name="item_description[]" required placeholder="Product or service description"></div><div><label class="form-label">Quantity</label><input class="form-control invoice-calc" name="item_quantity[]" type="number" min="0.01" step="0.01" value="1" required></div><div><label class="form-label">Rate</label><input class="form-control invoice-calc" name="item_unit_price[]" type="number" min="0" step="0.01" value="0" required></div><button type="button" class="quote-item-remove" aria-label="Remove item"><i class="bi bi-trash3"></i></button></div>
+      {% endif %}
+    </div>
+    <div class="form-grid invoice-totals-inputs"><div class="field-group"><label class="form-label">Discount type</label><select class="form-select invoice-calc" id="invoiceDiscountType" name="discount_type"><option value="fixed" {% if form_data.get('discount_type','fixed') == 'fixed' %}selected{% endif %}>Fixed amount</option><option value="percent" {% if form_data.get('discount_type') == 'percent' %}selected{% endif %}>Percentage (%)</option></select></div><div class="field-group"><label class="form-label">Discount value</label><input class="form-control invoice-calc" id="invoiceDiscount" name="discount_value" type="number" min="0" step="0.01" value="{{ form_data.get('discount_value', form_data.get('discount_amount', selected_quote.discount_total if selected_quote else '0')) }}"></div><div class="field-group"><label class="form-label">Advance payment received</label><input class="form-control invoice-calc" id="invoiceAdvance" name="advance_payment" type="number" min="0" step="0.01" value="{{ form_data.get('advance_payment','0') }}"><small class="form-text">Enter only an amount already received. The CRM automatically creates an Advance receipt and adds it to the Payments ledger.</small></div></div>
+    <div class="form-grid invoice-totals-inputs advance-payment-fields"><div class="field-group"><label class="form-label">Advance payment date</label><input class="form-control" type="date" name="advance_payment_date" value="{{ form_data.get('advance_payment_date', today.isoformat()) }}"></div><div class="field-group"><label class="form-label">Advance payment method</label><select class="form-select" name="advance_payment_method">{% for method in ['Bank transfer','Cash','Cheque','Card','Other'] %}<option value="{{ method }}" {% if form_data.get('advance_payment_method','Bank transfer') == method %}selected{% endif %}>{{ method }}</option>{% endfor %}</select></div><div class="field-group"><label class="form-label">Advance reference / deposit slip</label><input class="form-control" name="advance_payment_reference" maxlength="120" value="{{ form_data.get('advance_payment_reference','') }}" placeholder="Optional bank or receipt reference"></div></div>
+    <div class="quote-total-preview"><span>Estimated balance due</span><strong id="invoiceBalancePreview">LKR 0.00</strong></div>
+  </section>
+  <section class="panel quote-form-section">
+    <div class="panel-heading"><div><div class="section-kicker">04 · PAYMENT DETAILS</div><h2>Bank account information</h2></div></div>
+    <div class="form-grid"><div class="field-group"><label class="form-label">Bank</label><input class="form-control" name="payment_bank" value="{{ form_data.get('payment_bank','') }}"></div><div class="field-group"><label class="form-label">Branch</label><input class="form-control" name="payment_branch" value="{{ form_data.get('payment_branch','') }}"></div><div class="field-group"><label class="form-label">Account name</label><input class="form-control" name="payment_account_name" value="{{ form_data.get('payment_account_name','') }}"></div><div class="field-group"><label class="form-label">Account number</label><input class="form-control" name="payment_account_number" value="{{ form_data.get('payment_account_number','') }}"></div><div class="field-group field-span-2"><label class="form-label">Internal notes (not printed)</label><textarea class="form-control" name="notes" rows="2">{{ form_data.get('notes','') }}</textarea></div></div>
+    <div class="quote-approval-hint"><i class="bi bi-info-circle"></i><span>Save the invoice as a draft, preview/download the PDF, then mark it Issued when it has been formally sent outside the CRM. Email automation is reserved for a future update.</span></div>
+  </section>
+  <div class="form-actions-bar"><a class="btn btn-secondary-custom" href="{{ url_for('invoices') }}">Cancel</a><button type="submit" class="btn btn-primary-custom"><i class="bi bi-save"></i> Save invoice draft</button></div>
+</form>
+<template id="invoiceItemTemplate"><div class="quote-item-row invoice-item-row"><div class="quote-item-description"><label class="form-label">Description</label><input class="form-control" name="item_description[]" required placeholder="Product or service description"></div><div><label class="form-label">Quantity</label><input class="form-control invoice-calc" name="item_quantity[]" type="number" min="0.01" step="0.01" value="1" required></div><div><label class="form-label">Rate</label><input class="form-control invoice-calc" name="item_unit_price[]" type="number" min="0" step="0.01" value="0" required></div><button type="button" class="quote-item-remove" aria-label="Remove item"><i class="bi bi-trash3"></i></button></div></template>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+  const editor = document.getElementById('invoiceItemsEditor'); if (!editor) return;
+  const currency = document.querySelector('[name="currency"]');
+  const total = document.getElementById('invoiceBalancePreview');
+  const format = n => new Intl.NumberFormat('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2}).format(n);
+  const recalc = () => {
+    let subtotal = 0;
+    editor.querySelectorAll('.invoice-item-row').forEach(row => subtotal += Math.max(0,Number(row.querySelector('[name="item_quantity[]"]').value||0))*Math.max(0,Number(row.querySelector('[name="item_unit_price[]"]').value||0)));
+    const discountValue = Math.max(0,Number(document.getElementById('invoiceDiscount').value||0));
+    const discountType = document.getElementById('invoiceDiscountType').value;
+    const discount = discountType === 'percent' ? subtotal * Math.min(discountValue,100) / 100 : Math.min(discountValue,subtotal);
+    const advance = Math.max(0,Number(document.getElementById('invoiceAdvance').value||0));
+    total.textContent = `${currency.value} ${format(Math.max(0,subtotal-discount-advance))}`;
+  };
+  document.getElementById('addInvoiceItem')?.addEventListener('click',()=>{editor.appendChild(document.getElementById('invoiceItemTemplate').content.cloneNode(true));recalc();});
+  editor.addEventListener('click',e=>{const btn=e.target.closest('.quote-item-remove');if(btn){if(editor.querySelectorAll('.invoice-item-row').length>1)btn.closest('.invoice-item-row').remove();else{btn.closest('.invoice-item-row').querySelector('[name="item_description[]"]').value='';btn.closest('.invoice-item-row').querySelector('[name="item_quantity[]"]').value='1';btn.closest('.invoice-item-row').querySelector('[name="item_unit_price[]"]').value='0';}recalc();}});
+  editor.addEventListener('input',recalc); editor.addEventListener('change',recalc);
+  document.getElementById('invoiceDiscount').addEventListener('input',recalc); document.getElementById('invoiceDiscountType').addEventListener('change',recalc); document.getElementById('invoiceAdvance').addEventListener('input',recalc); currency.addEventListener('change',recalc);
+  const quotePicker=document.getElementById('sourceQuotePicker'); quotePicker?.addEventListener('change',()=>{window.location.href=quotePicker.value?`{{ url_for('new_invoice') }}?quotation_id=${quotePicker.value}`:`{{ url_for('new_invoice') }}`;});
+  const client=document.getElementById('invoiceClient'); client?.addEventListener('change',()=>{const o=client.selectedOptions[0];if(!o||!o.value)return;document.getElementById('billToName').value=o.dataset.name||'';document.getElementById('billAddress').value=o.dataset.address||'';document.getElementById('billContact').value=o.dataset.contact||'';document.getElementById('billPhone').value=o.dataset.phone||'';});
+  recalc();
+})();
+</script>
+{% endblock %}

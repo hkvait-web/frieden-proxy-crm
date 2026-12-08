@@ -1,0 +1,22 @@
+{% extends 'base.html' %}
+{% block title %}Secure sign in · FRIEDEN PROXY{% endblock %}
+{% block auth_content %}
+<div class="auth-card">
+  <div class="auth-kicker"><span class="kicker-line"></span> PRIVATE CLIENT WORKSPACE</div>
+  <h1>Stronger business.<br><em>Secure relationships.</em></h1>
+  <p class="auth-description">Sign in to the FRIEDEN PROXY client relationship workspace to manage companies, projects, meetings and follow-ups.</p>
+  {% if owner_ready %}
+  <form method="post" class="auth-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label class="form-label" for="email">Work email</label>
+    <input class="form-control" id="email" type="email" name="email" placeholder="you@company.com" required autocomplete="username" maxlength="180">
+    <label class="form-label mt-3" for="password">Password</label>
+    <input class="form-control" id="password" type="password" name="password" placeholder="Enter your password" required autocomplete="current-password">
+    <button class="btn btn-primary-custom w-100 mt-4" type="submit">Sign in securely <i class="bi bi-arrow-right"></i></button>
+  </form>
+  {% else %}
+  <div class="account-provisioning-note"><i class="bi bi-shield-lock"></i><div><strong>Access is invitation-only</strong><span>This workspace has not yet been provisioned. Contact the authorised platform owner.</span></div></div>
+  {% endif %}
+  <div class="auth-safe-note"><i class="bi bi-lock-fill"></i> No public registration · Account access is owner-controlled.</div>
+</div>
+{% endblock %}

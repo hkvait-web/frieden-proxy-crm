@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+{% block title %}Insights & reports · FRIEDEN PROXY{% endblock %}
+{% block crumb %}Insights & reports{% endblock %}
+{% block content %}
+<div class="page-heading"><div><div class="section-kicker">MAKE BETTER DECISIONS</div><h1>Insights & <em>reports.</em></h1><p>A compact view of relationship health, client stages and commercial activity.</p></div><a class="btn btn-secondary-custom" href="{{ url_for('export_clients') }}"><i class="bi bi-download"></i> Export client data</a></div>
+<div class="report-grid">
+  <section class="panel report-panel"><div class="panel-heading"><div><div class="section-kicker">BUSINESS CATEGORIES</div><h2>Pipeline distribution</h2></div><i class="bi bi-heart-pulse report-heading-icon"></i></div>{% set total_status = status_rows|sum(attribute='count') %}<div class="report-total"><strong>{{ total_status }}</strong><span>Total companies</span></div><div class="report-bars">{% for row in status_rows %}<div class="report-bar-row"><div class="report-bar-head"><span><i class="health-dot {{ row.value }}-dot"></i>{{ row.label }}</span><b>{{ row.count }} <small>{% if total_status %}{{ (row.count / total_status * 100)|round|int }}%{% else %}0%{% endif %}</small></b></div><div class="report-track"><div class="report-fill fill-{{ row.value }}" style="width: {{ (row.count / total_status * 100) if total_status else 0 }}%"></div></div></div>{% endfor %}</div></section>
+  <section class="panel report-panel"><div class="panel-heading"><div><div class="section-kicker">RELATIONSHIP LIFECYCLE</div><h2>Client stages</h2></div><i class="bi bi-signpost-split report-heading-icon"></i></div>{% if stage_rows %}<div class="report-breakdown">{% for label, count in stage_rows %}<div class="breakdown-row"><span class="breakdown-symbol"><i class="bi bi-circle-fill"></i></span><span>{{ label }}</span><strong>{{ count }}</strong></div>{% endfor %}</div>{% else %}<div class="empty-inline compact-empty"><strong>No stage data yet</strong><span>Client stages will appear here.</span></div>{% endif %}</section>
+  <section class="panel report-panel report-wide"><div class="panel-heading"><div><div class="section-kicker">COMMERCIAL PIPELINE</div><h2>Project status</h2></div><i class="bi bi-briefcase report-heading-icon"></i></div>{% if project_rows %}<div class="project-report-grid">{% for label, count in project_rows %}<div class="project-report-item"><span>{{ label }}</span><strong>{{ count }}</strong></div>{% endfor %}</div>{% else %}<div class="empty-inline compact-empty"><strong>No projects recorded</strong><span>Add project records to client profiles to build your commercial activity report.</span></div>{% endif %}</section>
+
+  <section class="panel report-panel report-wide"><div class="panel-heading"><div><div class="section-kicker">QUOTATION PIPELINE</div><h2>Commercial conversion</h2></div><i class="bi bi-file-earmark-check report-heading-icon"></i></div>
+    <div class="conversion-summary">
+      <div><span>Customer-accepted quotations</span><strong>{{ accepted_quotation_count }}</strong></div>
+      <div><span>Decided quotations</span><strong>{{ decided_quotation_count }}</strong></div>
+      <div><span>Quotation acceptance conversion</span><strong>{{ '%.1f'|format(conversion_rate) }}%</strong></div>
+    </div>
+    <p class="conversion-caption">Quotation acceptance conversion = customer-accepted quotations divided by all decided quotations (accepted, rejected or expired). Open quotations are excluded.</p>
+    {% if quotation_rows %}<div class="quotation-report-list">{% for status, currency, count, amount in quotation_rows %}<div class="quotation-report-row"><span class="quote-status quote-status-{{ status|lower }}">{{ status }}</span><span>{{ count }} quotation{{ '' if count == 1 else 's' }}</span><strong>{{ currency }} {{ '{:,.2f}'.format(amount) }}</strong></div>{% endfor %}</div>{% else %}<div class="empty-inline compact-empty"><strong>No quotations recorded</strong><span>Record a quotation from a client profile to see your commercial pipeline here.</span></div>{% endif %}
+  </section>
+  <section class="panel report-panel report-wide"><div class="panel-heading"><div><div class="section-kicker">SOLUTION DEMAND</div><h2>Client solution interests</h2></div><i class="bi bi-diagram-3 report-heading-icon"></i></div><div class="project-report-grid">{% for row in service_rows %}<div class="project-report-item"><span>{{ row.label }}</span><strong>{{ row.count }}</strong></div>{% endfor %}</div></section>
+</div>
+<div class="report-note"><i class="bi bi-info-circle"></i><span>Reports reflect the latest records saved in the workspace. Export the client directory to continue analysis in Excel.</span></div>
+{% endblock %}

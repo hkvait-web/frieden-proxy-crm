@@ -1,0 +1,81 @@
+{% extends 'base.html' %}
+{% block title %}{{ page_title }} · FRIEDEN PROXY{% endblock %}
+{% block crumb %}<a href="{{ url_for('clients') }}">Client portfolio</a> <span class="crumb-slash">/</span> {{ page_title }}{% endblock %}
+{% block content %}
+<div class="page-heading form-heading">
+  <div>
+    <div class="section-kicker">CLIENT PROFILE</div>
+    <h1>{{ 'Refine the' if is_edit else 'Create a new' }} <em>connection.</em></h1>
+    <p>{{ 'Keep company information and commercial context up to date.' if is_edit else 'Capture the essentials from the first meeting. This company will start in the New Lead group.' }}</p>
+  </div>
+  <a class="btn btn-secondary-custom" href="{{ url_for('client_detail', client_id=client.id) if is_edit else url_for('clients') }}"><i class="bi bi-arrow-left"></i> Back</a>
+</div>
+{% if not is_edit %}
+<div class="workflow-hint"><span class="workflow-hint-icon"><i class="bi bi-stars"></i></span><div><strong>New Lead</strong><span>Its category will update automatically when a quotation is sent to the customer or accepted. At Risk is reserved for a manual risk decision.</span></div></div>
+{% else %}
+<div class="workflow-hint"><span class="workflow-hint-icon"><i class="bi bi-diagram-3"></i></span><div><strong>Current category: {{ client.relationship_status|category_label }}</strong><span>Quotation activity manages New Lead, Follow-up and Business Won. Use the client profile to manually flag or clear an At Risk category.</span></div></div>
+{% endif %}
+<form method="post" class="client-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <section class="form-section-card">
+    <div class="form-section-title"><span class="form-section-icon"><i class="bi bi-buildings"></i></span><div><h2>Company information</h2><p>The identity and location of the organisation.</p></div><span class="required-note">* Required</span></div>
+    <div class="form-grid">
+      <div class="field-group field-span-2"><label class="form-label" for="company_name">Company name <span>*</span></label><input class="form-control" id="company_name" name="company_name" value="{{ client.company_name or '' }}" placeholder="Enter registered or trading name" required maxlength="180"></div>
+      <div class="field-group"><label class="form-label" for="industry">Industry / sector</label><input class="form-control" id="industry" name="industry" value="{{ client.industry or '' }}" placeholder="e.g. Manufacturing, Logistics"></div>
+      <div class="field-group"><label class="form-label" for="website">Company website</label><input class="form-control" id="website" name="website" type="url" value="{{ client.website or '' }}" placeholder="https://company.com"></div>
+      <div class="field-group"><label class="form-label" for="company_email">General email</label><input class="form-control" id="company_email" name="company_email" type="email" value="{{ client.company_email or '' }}" placeholder="info@company.com"></div>
+      <div class="field-group"><label class="form-label" for="company_phone">Main phone</label><input class="form-control" id="company_phone" name="company_phone" value="{{ client.company_phone or '' }}" placeholder="+94 00 000 0000"></div>
+      <div class="field-group"><label class="form-label" for="city">City</label><input class="form-control" id="city" name="city" value="{{ client.city or '' }}" placeholder="City"></div>
+      <div class="field-group"><label class="form-label" for="country">Country</label><input class="form-control" id="country" name="country" value="{{ client.country or 'Sri Lanka' }}" placeholder="Country"></div>
+      <div class="field-group field-span-2"><label class="form-label" for="address">Business address</label><textarea class="form-control" id="address" name="address" rows="2" placeholder="Street address, building, area...">{{ client.address or '' }}</textarea></div>
+      <div class="field-group field-span-2">
+        <label class="form-label">FRIEDEN PROXY solution interests</label>
+        <div class="service-option-grid">
+          {% for service in service_options %}
+          <label class="service-option">
+            <input type="checkbox" name="service_interests" value="{{ service }}" {% if service in selected_services %}checked{% endif %} {% if service == 'Other' %}data-other-toggle{% endif %}>
+            <span>{{ 'Other (please specify)' if service == 'Other' else service }}</span>
+          </label>
+          {% endfor %}
+        </div>
+        <div class="other-interest-wrap" id="otherInterestWrap" {% if 'Other' not in selected_services %}hidden{% endif %}>
+          <label class="form-label" for="service_interest_other">Other solution / service</label>
+          <input class="form-control" id="service_interest_other" name="service_interest_other" value="{{ other_interest }}" placeholder="Describe the solution or service discussed">
+        </div>
+        <small class="field-hint">Select one or more solution areas discussed with this company. Use Other for services not listed.</small>
+      </div>
+    </div>
+  </section>
+  <section class="form-section-card">
+    <div class="form-section-title"><span class="form-section-icon"><i class="bi bi-person-lines-fill"></i></span><div><h2>Primary contact</h2><p>The key person your team communicates with.</p></div></div>
+    <div class="form-grid">
+      <div class="field-group"><label class="form-label" for="contact_name">Contact person</label><input class="form-control" id="contact_name" name="contact_name" value="{{ client.contact_name or '' }}" placeholder="Full name"></div>
+      <div class="field-group"><label class="form-label" for="contact_title">Designation</label><input class="form-control" id="contact_title" name="contact_title" value="{{ client.contact_title or '' }}" placeholder="e.g. Procurement Manager"></div>
+      <div class="field-group"><label class="form-label" for="contact_email">Contact email</label><input class="form-control" id="contact_email" name="contact_email" type="email" value="{{ client.contact_email or '' }}" placeholder="name@company.com"></div>
+      <div class="field-group"><label class="form-label" for="contact_phone">Contact phone</label><input class="form-control" id="contact_phone" name="contact_phone" value="{{ client.contact_phone or '' }}" placeholder="Direct number"></div>
+    </div>
+  </section>
+  <section class="form-section-card">
+    <div class="form-section-title"><span class="form-section-icon"><i class="bi bi-briefcase"></i></span><div><h2>Business development details</h2><p>Optional information that helps the team coordinate the opportunity.</p></div></div>
+    <div class="form-grid">
+      <div class="field-group"><label class="form-label" for="first_meeting_date">First meeting date</label><input class="form-control" id="first_meeting_date" name="first_meeting_date" type="date" value="{{ client.first_meeting_date.isoformat() if client.first_meeting_date else '' }}"></div>
+      <div class="field-group"><label class="form-label" for="lead_source">How did you connect?</label><input class="form-control" id="lead_source" name="lead_source" value="{{ client.lead_source or '' }}" placeholder="Referral, event, enquiry..."></div>
+      <div class="field-group"><label class="form-label" for="assigned_to_id">Relationship owner</label><select class="form-select" id="assigned_to_id" name="assigned_to_id"><option value="">Unassigned</option>{% for user in users %}<option value="{{ user.id }}" {% if client.assigned_to_id == user.id %}selected{% endif %}>{{ user.full_name }}</option>{% endfor %}</select></div>
+      <div class="field-group"><label class="form-label" for="payment_terms">Payment terms</label><input class="form-control" id="payment_terms" name="payment_terms" value="{{ client.payment_terms or '' }}" placeholder="e.g. 30 days from invoice"></div>
+      <div class="field-group"><label class="form-label" for="estimated_value">Estimated business value</label><input class="form-control" id="estimated_value" name="estimated_value" type="number" min="0" step="0.01" value="{{ client.estimated_value if client.estimated_value is not none else '' }}" placeholder="0.00"><small class="field-hint">Optional planning estimate.</small></div>
+      {% if is_edit %}
+      <div class="field-group"><label class="form-label" for="lifecycle_stage">Client lifecycle</label><select class="form-select" id="lifecycle_stage" name="lifecycle_stage">{% for stage in ['Prospect','Active','Dormant','Former'] %}<option value="{{ stage }}" {% if (client.lifecycle_stage or 'Prospect') == stage %}selected{% endif %}>{{ stage }}</option>{% endfor %}</select></div>
+      {% endif %}
+    </div>
+  </section>
+  <section class="form-section-card">
+    <div class="form-section-title"><span class="form-section-icon"><i class="bi bi-calendar-check"></i></span><div><h2>Next action & notes</h2><p>Keep important context and future actions together.</p></div></div>
+    <div class="form-grid">
+      <div class="field-group"><label class="form-label" for="next_followup_date">Next follow-up date</label><input class="form-control" id="next_followup_date" name="next_followup_date" type="date" value="{{ client.next_followup_date.isoformat() if client.next_followup_date else '' }}"></div>
+      <div class="field-group"><label class="form-label" for="next_followup_note">Follow-up reminder</label><input class="form-control" id="next_followup_note" name="next_followup_note" value="{{ client.next_followup_note or '' }}" placeholder="e.g. Arrange technical site visit"></div>
+      <div class="field-group field-span-2"><label class="form-label" for="notes">Internal notes</label><textarea class="form-control" id="notes" name="notes" rows="4" placeholder="Important background, client expectations, preferences or details from the first meeting...">{{ client.notes or '' }}</textarea></div>
+    </div>
+  </section>
+  <div class="form-actions"><a class="btn btn-secondary-custom" href="{{ url_for('client_detail', client_id=client.id) if is_edit else url_for('clients') }}">Cancel</a><button class="btn btn-primary-custom" type="submit"><i class="bi bi-check2"></i> {{ 'Save changes' if is_edit else 'Create New Lead profile' }}</button></div>
+</form>
+{% endblock %}

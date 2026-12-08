@@ -1,0 +1,38 @@
+{% extends 'base.html' %}
+{% block title %}Invoices · FRIEDEN PROXY{% endblock %}
+{% block crumb %}Invoices{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div><div class="section-kicker">BILLING & FINANCIAL RECORDS</div><h1>Invoice <em>workspace.</em></h1><p>Create, review and download invoices using the company's supplied invoice format.</p></div>
+  {% if can_access('invoices.create') %}<div class="heading-actions"><a class="btn btn-primary-custom" href="{{ url_for('new_invoice') }}"><i class="bi bi-plus-lg"></i> Create invoice</a></div>{% endif %}
+</div>
+<div class="quote-kpi-grid">
+  <a class="quote-kpi" href="{{ url_for('invoices') }}"><span class="quote-kpi-icon"><i class="bi bi-receipt"></i></span><span class="quote-kpi-label">All invoices</span><strong>{{ invoices|length }}</strong></a>
+  <a class="quote-kpi quote-kpi-amber" href="{{ url_for('invoices', status='Draft') }}"><span class="quote-kpi-icon"><i class="bi bi-file-earmark"></i></span><span class="quote-kpi-label">Drafts</span><strong>{{ invoices|selectattr('status','equalto','Draft')|list|length }}</strong></a>
+  <a class="quote-kpi quote-kpi-blue" href="{{ url_for('invoices', status='Issued') }}"><span class="quote-kpi-icon"><i class="bi bi-send-check"></i></span><span class="quote-kpi-label">Issued</span><strong>{{ invoices|selectattr('status','equalto','Issued')|list|length }}</strong></a>
+  <a class="quote-kpi quote-kpi-green" href="{{ url_for('invoices', status='Paid') }}"><span class="quote-kpi-icon"><i class="bi bi-check-circle"></i></span><span class="quote-kpi-label">Paid</span><strong>{{ invoices|selectattr('status','equalto','Paid')|list|length }}</strong></a>
+  <a class="quote-kpi quote-kpi-red" href="{{ url_for('invoices', status='Partially Paid') }}"><span class="quote-kpi-icon"><i class="bi bi-clock-history"></i></span><span class="quote-kpi-label">Partially paid</span><strong>{{ invoices|selectattr('status','equalto','Partially Paid')|list|length }}</strong></a>
+</div>
+<div class="portfolio-toolbar">
+  <form class="search-box" method="get" action="{{ url_for('invoices') }}"><i class="bi bi-search"></i><input type="search" name="q" value="{{ search }}" placeholder="Search invoice number, customer or project..."><input type="hidden" name="status" value="{{ selected_status }}"><button type="submit" aria-label="Search"><i class="bi bi-arrow-right"></i></button></form>
+  <form class="filter-controls" method="get" action="{{ url_for('invoices') }}"><input type="hidden" name="q" value="{{ search }}"><select class="form-select" name="status" onchange="this.form.submit()"><option value="">All invoice statuses</option>{% for value in ['Draft','Issued','Partially Paid','Paid','Cancelled'] %}<option value="{{ value }}" {% if selected_status == value %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></form>
+</div>
+<div class="table-panel quotation-table-panel">
+  {% if invoices %}
+  <div class="table-responsive"><table class="table portfolio-table align-middle"><thead><tr><th>INVOICE</th><th>CUSTOMER</th><th>PROJECT / SERVICE</th><th>AMOUNT</th><th>BALANCE DUE</th><th>STATUS</th><th>DUE DATE</th><th></th></tr></thead><tbody>
+  {% for invoice in invoices %}<tr>
+    <td><a class="quote-ref-link" href="{{ url_for('invoice_detail', invoice_id=invoice.id) }}">{{ invoice.display_ref }}</a><small class="cell-secondary">{{ invoice.invoice_date.strftime('%d %b %Y') }}</small></td>
+    <td><span class="cell-primary">{{ invoice.client.company_name }}</span><small class="cell-secondary">{{ invoice.contact_person or 'No contact' }}</small></td>
+    <td><span class="cell-primary">{{ invoice.project_name }}</span>{% if invoice.quotation %}<small class="cell-secondary">From {{ invoice.quotation.display_ref }}</small>{% endif %}</td>
+    <td><strong>{{ invoice.currency }} {{ '{:,.2f}'.format(invoice.subtotal - invoice.discount_amount) }}</strong></td>
+    <td><strong>{{ invoice.currency }} {{ '{:,.2f}'.format(invoice.balance_due) }}</strong></td>
+    <td><span class="quote-status quote-status-{{ invoice.display_status|lower|replace(' ', '-') }}">{{ invoice.display_status }}</span></td>
+    <td>{{ invoice.due_date.strftime('%d %b %Y') if invoice.due_date else '—' }}</td>
+    <td><a class="row-action" href="{{ url_for('invoice_detail', invoice_id=invoice.id) }}"><i class="bi bi-arrow-up-right"></i></a></td>
+  </tr>{% endfor %}
+  </tbody></table></div>
+  {% else %}
+  <div class="empty-state"><span class="empty-icon"><i class="bi bi-receipt"></i></span><h3>No invoices found</h3><p>{% if search or selected_status %}Try a different search or filter.{% else %}Create an invoice directly or start from a customer-accepted quotation.{% endif %}</p>{% if can_access('invoices.create') %}<a href="{{ url_for('new_invoice') }}" class="btn btn-primary-custom"><i class="bi bi-plus-lg"></i> Create invoice</a>{% endif %}</div>
+  {% endif %}
+</div>
+{% endblock %}

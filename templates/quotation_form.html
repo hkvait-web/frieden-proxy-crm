@@ -1,0 +1,111 @@
+{% extends 'base.html' %}
+{% block title %}{{ 'Edit' if quote else 'New' }} quotation · FRIEDEN PROXY{% endblock %}
+{% block crumb %}<a href="{{ url_for('quotations') }}">Quotations</a> <span class="crumb-slash">/</span> {{ 'Edit draft' if quote else 'Create quotation' }}{% endblock %}
+{% block content %}
+{% set data = form_data or {} %}
+<div class="detail-back-row"><a class="back-link" href="{{ url_for('quotations') }}"><i class="bi bi-arrow-left"></i> Back to quotations</a><span class="record-id">{{ quote.display_ref if quote else 'AUTO-GENERATED REFERENCE' }}</span></div>
+<div class="page-heading"><div><div class="section-kicker">COMMERCIAL DOCUMENT</div><h1>{{ 'Edit quotation.' if quote else 'Create a quotation.' }}</h1><p>Prepare a formal customer quotation. The number is generated automatically when you save.</p></div></div>
+<form method="post" class="quotation-builder-form" id="quotationBuilderForm">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <section class="panel quote-form-section">
+    <div class="panel-heading"><div><div class="section-kicker">01 · CUSTOMER</div><h2>Customer details</h2></div><span class="side-card-icon"><i class="bi bi-building"></i></span></div>
+    <div class="form-grid">
+      <div class="field-group field-span-2"><label class="form-label" for="client_id">Customer / company <span>*</span></label><select class="form-select" name="client_id" id="client_id" required><option value="">Select a company from the client portfolio</option>{% for client in clients %}<option value="{{ client.id }}" data-contact="{{ client.contact_name or '' }}" data-email="{{ client.contact_email or client.company_email or '' }}" data-phone="{{ client.contact_phone or client.company_phone or '' }}" data-address="{{ client.address or client.city or client.country or '' }}" {% if (data.get('client_id', selected_client_id|string if selected_client_id else '')|string) == client.id|string or (quote and quote.client_id == client.id) %}selected{% endif %}>{{ client.company_name }}</option>{% endfor %}</select></div>
+      <div class="field-group"><label class="form-label">Contact person</label><input class="form-control" name="customer_contact" id="customer_contact" value="{{ data.get('customer_contact', quote.customer_contact_snapshot if quote else '') }}" placeholder="Customer contact name"></div>
+      <div class="field-group"><label class="form-label">Customer email</label><input class="form-control" type="email" name="customer_email" id="customer_email" value="{{ data.get('customer_email', quote.customer_email_snapshot if quote else '') }}" placeholder="customer@company.com"></div>
+      <div class="field-group"><label class="form-label">Contact number</label><input class="form-control" name="customer_phone" id="customer_phone" value="{{ data.get('customer_phone', quote.customer_phone_snapshot if quote else '') }}" placeholder="Telephone number"></div>
+      <div class="field-group"><label class="form-label">Customer address</label><input class="form-control" name="customer_address" id="customer_address" value="{{ data.get('customer_address', quote.customer_address_snapshot if quote else '') }}" placeholder="Billing / site address"></div>
+    </div>
+  </section>
+  <section class="panel quote-form-section">
+    <div class="panel-heading"><div><div class="section-kicker">02 · PROJECT</div><h2>Project & commercial terms</h2></div><span class="side-card-icon"><i class="bi bi-clipboard2-check"></i></span></div>
+    <div class="form-grid">
+      <div class="field-group field-span-2"><label class="form-label">Project name <span>*</span></label><input class="form-control" name="project_name" required maxlength="180" value="{{ data.get('project_name', quote.subject if quote else '') }}" placeholder="e.g. CCTV Surveillance System – Head Office"></div>
+      <div class="field-group"><label class="form-label">Quotation currency</label><select class="form-select" name="currency"><option value="LKR" {% if (data.get('currency', quote.currency if quote else 'LKR')) == 'LKR' %}selected{% endif %}>LKR – Sri Lankan Rupees</option><option value="USD" {% if data.get('currency', quote.currency if quote else '') == 'USD' %}selected{% endif %}>USD – US Dollars</option><option value="EUR" {% if data.get('currency', quote.currency if quote else '') == 'EUR' %}selected{% endif %}>EUR – Euro</option><option value="GBP" {% if data.get('currency', quote.currency if quote else '') == 'GBP' %}selected{% endif %}>GBP – Pound Sterling</option></select></div>
+      <div class="field-group"><label class="form-label">Quotation validity</label><input class="form-control" type="date" name="valid_until" value="{{ data.get('valid_until', quote.valid_until.isoformat() if quote and quote.valid_until else '') }}"></div>
+      <div class="field-group field-span-2"><label class="form-label">Payment terms</label><textarea class="form-control" name="payment_terms" rows="2" placeholder="e.g. 50% advance, balance upon completion">{{ data.get('payment_terms', quote.payment_terms if quote else '') }}</textarea></div>
+    </div>
+  </section>
+  <section class="panel quote-form-section">
+    <div class="panel-heading"><div><div class="section-kicker">03 · LINE ITEMS</div><h2>Products & services</h2><p class="panel-subtitle">Add one or more products, services or work components.</p></div><button type="button" class="btn btn-secondary-custom btn-sm" id="addQuotationItem"><i class="bi bi-plus-lg"></i> Add item</button></div>
+    <div class="quote-items-editor" id="quoteItemsEditor">
+      {% set descriptions = data.getlist('item_description[]') if data and data.getlist is defined else [] %}
+      {% if descriptions %}
+        {% for description in descriptions %}
+        <div class="quote-item-row">
+          <div class="quote-item-description"><label class="form-label">Product / service description</label><input class="form-control" name="item_description[]" required value="{{ description }}" placeholder="Description of item or service"></div>
+          <div><label class="form-label">Quantity</label><input class="form-control quote-calc" name="item_quantity[]" type="number" min="0.01" step="0.01" value="{{ data.getlist('item_quantity[]')[loop.index0] if loop.index0 < data.getlist('item_quantity[]')|length else '1' }}" required></div>
+          <div><label class="form-label">Unit price</label><input class="form-control quote-calc" name="item_unit_price[]" type="number" min="0" step="0.01" value="{{ data.getlist('item_unit_price[]')[loop.index0] if loop.index0 < data.getlist('item_unit_price[]')|length else '0' }}" required></div>
+          <div><label class="form-label">Discount type</label><select class="form-select quote-calc" name="item_discount_type[]"><option value="percent" {% if loop.index0 < data.getlist('item_discount_type[]')|length and data.getlist('item_discount_type[]')[loop.index0] == 'percent' %}selected{% endif %}>%</option><option value="fixed" {% if loop.index0 < data.getlist('item_discount_type[]')|length and data.getlist('item_discount_type[]')[loop.index0] == 'fixed' %}selected{% endif %}>Fixed</option></select></div>
+          <div><label class="form-label">Discount</label><input class="form-control quote-calc" name="item_discount_value[]" type="number" min="0" step="0.01" value="{{ data.getlist('item_discount_value[]')[loop.index0] if loop.index0 < data.getlist('item_discount_value[]')|length else '0' }}"></div>
+          <button type="button" class="quote-item-remove" aria-label="Remove item"><i class="bi bi-trash3"></i></button>
+        </div>
+        {% endfor %}
+      {% elif quote and quote.items %}
+        {% for item in quote.items %}
+        <div class="quote-item-row">
+          <div class="quote-item-description"><label class="form-label">Product / service description</label><input class="form-control" name="item_description[]" required value="{{ item.description }}" placeholder="Description of item or service"></div>
+          <div><label class="form-label">Quantity</label><input class="form-control quote-calc" name="item_quantity[]" type="number" min="0.01" step="0.01" value="{{ item.quantity }}" required></div>
+          <div><label class="form-label">Unit price</label><input class="form-control quote-calc" name="item_unit_price[]" type="number" min="0" step="0.01" value="{{ item.unit_price }}" required></div>
+          <div><label class="form-label">Discount type</label><select class="form-select quote-calc" name="item_discount_type[]"><option value="percent" {% if item.discount_type == 'percent' %}selected{% endif %}>%</option><option value="fixed" {% if item.discount_type == 'fixed' %}selected{% endif %}>Fixed</option></select></div>
+          <div><label class="form-label">Discount</label><input class="form-control quote-calc" name="item_discount_value[]" type="number" min="0" step="0.01" value="{{ item.discount_value }}"></div>
+          <button type="button" class="quote-item-remove" aria-label="Remove item"><i class="bi bi-trash3"></i></button>
+        </div>
+        {% endfor %}
+      {% else %}
+        <div class="quote-item-row"><div class="quote-item-description"><label class="form-label">Product / service description</label><input class="form-control" name="item_description[]" required placeholder="Description of item or service"></div><div><label class="form-label">Quantity</label><input class="form-control quote-calc" name="item_quantity[]" type="number" min="0.01" step="0.01" value="1" required></div><div><label class="form-label">Unit price</label><input class="form-control quote-calc" name="item_unit_price[]" type="number" min="0" step="0.01" value="0" required></div><div><label class="form-label">Discount type</label><select class="form-select quote-calc" name="item_discount_type[]"><option value="percent">%</option><option value="fixed">Fixed</option></select></div><div><label class="form-label">Discount</label><input class="form-control quote-calc" name="item_discount_value[]" type="number" min="0" step="0.01" value="0"></div><button type="button" class="quote-item-remove" aria-label="Remove item"><i class="bi bi-trash3"></i></button></div>
+      {% endif %}
+    </div>
+    <div class="quote-total-preview"><span>Estimated quotation total</span><strong id="quoteTotalPreview">{{ quote.currency if quote else 'LKR' }} {{ '{:,.2f}'.format(quote.amount or 0) if quote else '0.00' }}</strong></div>
+  </section>
+  <section class="panel quote-form-section">
+    <div class="panel-heading"><div><div class="section-kicker">04 · INTERNAL RECORD</div><h2>Preparation & notes</h2></div></div>
+    <div class="form-grid"><div class="field-group"><label class="form-label">Prepared by</label><input class="form-control" value="{{ quote.prepared_by_display if quote else current_user.full_name }}" readonly></div><div class="field-group"><label class="form-label">Next follow-up date</label><input class="form-control" type="date" name="followup_date" value="{{ data.get('followup_date', quote.followup_date.isoformat() if quote and quote.followup_date else '') }}"></div><div class="field-group field-span-2"><label class="form-label">Quotation notes / scope clarifications</label><textarea class="form-control" name="notes" rows="3" placeholder="Scope, exclusions, installation notes or customer-specific conditions">{{ data.get('notes', quote.notes if quote else '') }}</textarea></div></div>
+    <div class="quote-approval-hint"><i class="bi bi-shield-check"></i><span>Prepared quotations are saved as Draft. Submit for Management approval. A different Management user must approve it before it can be sent to the customer.</span></div>
+  </section>
+  <div class="form-actions-bar"><a class="btn btn-secondary-custom" href="{{ url_for('quotation_detail', quotation_id=quote.id) if quote else url_for('quotations') }}">Cancel</a><button type="submit" class="btn btn-primary-custom"><i class="bi bi-save"></i> {{ 'Save quotation changes' if quote else 'Save as draft' }}</button></div>
+</form>
+<template id="quoteItemTemplate"><div class="quote-item-row"><div class="quote-item-description"><label class="form-label">Product / service description</label><input class="form-control" name="item_description[]" required placeholder="Description of item or service"></div><div><label class="form-label">Quantity</label><input class="form-control quote-calc" name="item_quantity[]" type="number" min="0.01" step="0.01" value="1" required></div><div><label class="form-label">Unit price</label><input class="form-control quote-calc" name="item_unit_price[]" type="number" min="0" step="0.01" value="0" required></div><div><label class="form-label">Discount type</label><select class="form-select quote-calc" name="item_discount_type[]"><option value="percent">%</option><option value="fixed">Fixed</option></select></div><div><label class="form-label">Discount</label><input class="form-control quote-calc" name="item_discount_value[]" type="number" min="0" step="0.01" value="0"></div><button type="button" class="quote-item-remove" aria-label="Remove item"><i class="bi bi-trash3"></i></button></div></template>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+  const editor = document.getElementById('quoteItemsEditor');
+  const addButton = document.getElementById('addQuotationItem');
+  const template = document.getElementById('quoteItemTemplate');
+  const clientSelect = document.getElementById('client_id');
+  const totalPreview = document.getElementById('quoteTotalPreview');
+  if (!editor) return;
+  const currency = document.querySelector('[name="currency"]');
+  const formatMoney = value => new Intl.NumberFormat('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2}).format(value);
+  const recalc = () => {
+    let total = 0;
+    editor.querySelectorAll('.quote-item-row').forEach(row => {
+      const qty = Math.max(0, Number(row.querySelector('[name="item_quantity[]"]').value || 0));
+      const price = Math.max(0, Number(row.querySelector('[name="item_unit_price[]"]').value || 0));
+      const type = row.querySelector('[name="item_discount_type[]"]').value;
+      const discountValue = Math.max(0, Number(row.querySelector('[name="item_discount_value[]"]').value || 0));
+      const gross = qty * price;
+      const discount = type === 'percent' ? gross * Math.min(discountValue,100) / 100 : Math.min(discountValue,gross);
+      total += gross - discount;
+    });
+    totalPreview.textContent = `${currency.value} ${formatMoney(total)}`;
+  };
+  addButton?.addEventListener('click', () => { editor.appendChild(template.content.cloneNode(true)); recalc(); });
+  editor.addEventListener('click', event => {
+    const remove = event.target.closest('.quote-item-remove');
+    if (remove) { if (editor.querySelectorAll('.quote-item-row').length > 1) remove.closest('.quote-item-row').remove(); else remove.closest('.quote-item-row').querySelectorAll('input').forEach(input => input.value = input.name === 'item_quantity[]' ? '1' : '0'); recalc(); }
+  });
+  editor.addEventListener('input', recalc); editor.addEventListener('change', recalc); currency.addEventListener('change', recalc);
+  clientSelect?.addEventListener('change', () => {
+    const option = clientSelect.selectedOptions[0];
+    if (!option || !option.value) return;
+    document.getElementById('customer_contact').value = option.dataset.contact || '';
+    document.getElementById('customer_email').value = option.dataset.email || '';
+    document.getElementById('customer_phone').value = option.dataset.phone || '';
+    document.getElementById('customer_address').value = option.dataset.address || '';
+  });
+  recalc();
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,5 @@
+{% extends 'base.html' %}
+{% block title %}{{ code }} · FRIEDEN PROXY{% endblock %}
+{% block content %}
+<div class="error-state panel"><span class="error-code">{{ code }}</span><h1>Let's get you <em>back on track.</em></h1><p>{{ message }}</p><a class="btn btn-primary-custom" href="{{ url_for('dashboard') }}"><i class="bi bi-arrow-left"></i> Return to overview</a></div>
+{% endblock %}

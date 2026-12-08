@@ -1,0 +1,30 @@
+{% extends 'base.html' %}
+{% block title %}Client portfolio · FRIEDEN PROXY{% endblock %}
+{% block crumb %}Client portfolio{% endblock %}
+{% block content %}
+<div class="page-heading"><div><div class="section-kicker">YOUR BUSINESS NETWORK</div><h1>Client <em>portfolio.</em></h1><p>Every company, every connection, one considered view.</p></div><div class="heading-actions"><a class="btn btn-secondary-custom" href="{{ url_for('export_clients') }}"><i class="bi bi-download"></i> Export CSV</a><a class="btn btn-primary-custom" href="{{ url_for('new_client') }}"><i class="bi bi-plus-lg"></i> Add a client</a></div></div>
+<div class="portfolio-toolbar">
+  <form class="search-box" method="get" action="{{ url_for('clients') }}"><i class="bi bi-search"></i><input type="search" name="q" value="{{ search }}" placeholder="Search company, contact, industry or service..."><input type="hidden" name="status" value="{{ selected_status }}"><input type="hidden" name="stage" value="{{ selected_stage }}"><button type="submit" aria-label="Search"><i class="bi bi-arrow-right"></i></button></form>
+  <form class="filter-controls" method="get" action="{{ url_for('clients') }}"><input type="hidden" name="q" value="{{ search }}"><select name="status" class="form-select" onchange="this.form.submit()"><option value="">All business categories</option><option value="new" {% if selected_status == 'new' %}selected{% endif %}>New Lead · Before quotation</option><option value="yellow" {% if selected_status == 'yellow' %}selected{% endif %}>Follow-up · Quotation sent</option><option value="green" {% if selected_status == 'green' %}selected{% endif %}>Business Won · Accepted / awarded</option><option value="red" {% if selected_status == 'red' %}selected{% endif %}>At Risk · Manual flag</option></select><select name="stage" class="form-select" onchange="this.form.submit()"><option value="">All stages</option>{% for s in ['Prospect','Active','Dormant','Former'] %}<option value="{{ s }}" {% if selected_stage == s %}selected{% endif %}>{{ s }}</option>{% endfor %}</select></form>
+</div>
+<div class="portfolio-summary"><span><strong>{{ clients|length }}</strong> {{ 'company' if clients|length == 1 else 'companies' }} found</span><span class="portfolio-legend"><span><i class="health-dot new-dot"></i> New Lead</span><span><i class="health-dot yellow-dot"></i> Follow-up</span><span><i class="health-dot green-dot"></i> Business Won</span><span><i class="health-dot red-dot"></i> At Risk</span></span></div>
+<div class="table-panel">
+  {% if clients %}
+  <div class="table-responsive"><table class="table portfolio-table align-middle"><thead><tr><th>COMPANY</th><th>PRIMARY CONTACT</th><th>BUSINESS CATEGORY</th><th>STAGE</th><th>FOLLOW-UP</th><th>OWNER</th><th></th></tr></thead><tbody>
+    {% for client in clients %}
+    <tr>
+      <td><a class="company-cell" href="{{ url_for('client_detail', client_id=client.id) }}"><span class="company-avatar">{{ client.company_name[:1]|upper }}</span><span><strong>{{ client.company_name }}</strong><small>{{ client.industry or client.city or 'Company profile' }}</small></span></a></td>
+      <td><span class="cell-primary">{{ client.contact_name or '—' }}</span><small class="cell-secondary">{{ client.contact_title or client.contact_email or '' }}</small></td>
+      <td><span class="status-pill status-{{ client.relationship_status }}"><i class="health-dot {{ client.relationship_status }}-dot"></i>{{ client.relationship_status|category_label }}</span>{% if client.status_reason %}<small class="cell-secondary reason-text">{{ client.status_reason }}</small>{% endif %}</td>
+      <td><span class="stage-text">{{ client.lifecycle_stage }}</span></td>
+      <td>{% if client.next_followup_date %}<span class="date-cell {% if client.next_followup_date < today %}date-overdue{% endif %}">{{ client.next_followup_date.strftime('%d %b %Y') }}</span>{% else %}<span class="muted-dash">—</span>{% endif %}</td>
+      <td><span class="owner-cell">{% if client.assigned_to %}<span class="owner-avatar">{{ client.assigned_to.full_name[:1]|upper }}</span>{{ client.assigned_to.full_name.split(' ')[0] }}{% else %}<span class="muted-dash">Unassigned</span>{% endif %}</span></td>
+      <td><a class="row-action" href="{{ url_for('client_detail', client_id=client.id) }}" aria-label="Open {{ client.company_name }}"><i class="bi bi-arrow-up-right"></i></a></td>
+    </tr>
+    {% endfor %}
+  </tbody></table></div>
+  {% else %}
+  <div class="empty-state"><span class="empty-icon"><i class="bi bi-buildings"></i></span><h3>No companies found</h3><p>{% if search or selected_status or selected_stage %}Try changing your search or filters.{% else %}Your client portfolio is ready for its first company profile.{% endif %}</p><a class="btn btn-primary-custom" href="{{ url_for('new_client') }}"><i class="bi bi-plus-lg"></i> Add a client</a></div>
+  {% endif %}
+</div>
+{% endblock %}

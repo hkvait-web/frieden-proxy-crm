@@ -1,0 +1,22 @@
+{% extends 'base.html' %}
+{% block title %}My profile · FRIEDEN PROXY{% endblock %}
+{% block crumb %}Account <span class="crumb-slash">/</span> My profile{% endblock %}
+{% block content %}
+<div class="detail-back-row"><a class="back-link" href="{{ url_for('dashboard') }}"><i class="bi bi-arrow-left"></i> Back to overview</a></div>
+<div class="page-heading"><div><div class="section-kicker">ACCOUNT PREFERENCES</div><h1>My <em>profile.</em></h1><p>Manage your display name and profile picture. Login credentials remain protected.</p></div></div>
+<div class="profile-page-grid">
+  <section class="panel profile-edit-panel">
+    <div class="profile-preview">
+      {% if current_user.avatar_data %}<img class="profile-preview-image" src="{{ url_for('profile_avatar', user_id=current_user.id) }}" alt="Current profile picture">{% else %}<span class="profile-preview-initial">{{ current_user.full_name[:1]|upper }}</span>{% endif %}
+      <div><strong>{{ current_user.full_name }}</strong><small>{{ role_labels.get(current_user.role, 'Authorised user') }}</small><small>{{ current_user.email }}</small></div>
+    </div>
+    <form method="post" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="field-group"><label class="form-label">Display name</label><input class="form-control" name="full_name" value="{{ current_user.full_name }}" maxlength="120" required></div>
+      <div class="field-group mt-3"><label class="form-label">Profile picture</label><input class="form-control" type="file" name="profile_picture" accept="image/png,image/jpeg,image/webp"><small class="form-text">PNG, JPG or WebP. Maximum 2 MB. Your picture is stored securely in the application database.</small></div>
+      {% if current_user.avatar_data %}<label class="profile-remove-picture mt-3"><input type="checkbox" name="remove_profile_picture" value="1"> Remove current profile picture</label>{% endif %}
+      <div class="form-actions-bar mt-4"><a href="{{ url_for('dashboard') }}" class="btn btn-secondary-custom">Cancel</a><button type="submit" class="btn btn-primary-custom"><i class="bi bi-check2-circle"></i> Save profile</button></div>
+    </form>
+  </section>
+  <aside class="panel profile-security-panel"><div class="section-kicker">ACCOUNT SECURITY</div><h2>Sign-in details</h2><div class="profile-security-row"><span>Email address</span><strong>{{ current_user.email }}</strong></div><div class="profile-security-row"><span>Account type</span><strong>{{ role_labels.get(current_user.role, 'Authorised user') }}</strong></div><div class="profile-security-row"><span>Account status</span><strong>Active</strong></div><a class="btn btn-secondary-custom w-100 mt-3" href="{{ url_for('change_password') }}"><i class="bi bi-key"></i> Change password</a></aside>
+</div>
+{% endblock %}

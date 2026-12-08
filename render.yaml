@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: frieden-proxy-client-manager
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: frieden-proxy-client-db
+          property: connectionString
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: APP_TIMEZONE
+        value: Asia/Colombo
+      - key: OWNER_EMAIL
+        sync: false
+      - key: OWNER_PASSWORD
+        sync: false
+      - key: OWNER_NAME
+        value: Frieden Proxy Platform Owner
+
+databases:
+  - name: frieden-proxy-client-db
+    plan: free
+    databaseName: frieden_proxy_clients
+    user: frieden_proxy_app
