@@ -221,7 +221,7 @@ def test_all_six_module_templates_render_empty_states():
     })
     contexts = {
         "inventory.html": dict(items=[], suppliers=[], movements=[], low_stock_items=[], search="", can_manage=True, can_issue=True, projects=[]),
-        "purchase_orders.html": dict(orders=[], suppliers=[], items=[], projects=[]),
+        "purchase_orders.html": dict(orders=[], suppliers=[], items=[], projects=[], form_data={}, form_lines=[]),
         "profitability.html": dict(rows=[], totals={}),
         "documents.html": dict(documents=[], search="", clients=[], projects=[], quotations=[], invoices=[], contracts=[], assets=[], can_upload=True, can_delete=True),
         "tasks.html": dict(tasks=[], selected_status="", users=[], projects=[], clients=[], can_manage=True),

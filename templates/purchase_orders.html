@@ -2,7 +2,76 @@
 {% block title %}Purchase orders · FRIEDEN PROXY{% endblock %}
 {% block crumb %}Purchase orders{% endblock %}
 {% block content %}
-<div class="page-heading"><div><div class="section-kicker">SUPPLIER PROCUREMENT</div><h1>Purchase <em>orders.</em></h1><p>Create supplier orders and receive stock fully or in partial deliveries.</p></div><a class="btn btn-secondary-custom" href="{{ url_for('inventory') }}"><i class="bi bi-box-seam"></i> Inventory</a></div>
-<section class="panel ops-section"><div class="panel-heading"><div><div class="section-kicker">NEW PROCUREMENT</div><h2>Create purchase order</h2></div></div>{% if suppliers and items %}<form method="post" id="purchaseOrderForm"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><div class="form-grid"><div class="field-group"><label class="form-label">Supplier</label><select class="form-select" name="supplier_id" required><option value="">Select supplier</option>{% for supplier in suppliers %}<option value="{{ supplier.id }}">{{ supplier.name }}</option>{% endfor %}</select></div><div class="field-group"><label class="form-label">Currency</label><select class="form-select" name="currency"><option>LKR</option><option>USD</option><option>EUR</option><option>GBP</option></select></div><div class="field-group"><label class="form-label">Expected delivery</label><input class="form-control" type="date" name="expected_date"></div><div class="field-group"><label class="form-label">Supplier reference</label><input class="form-control" name="reference"></div><div class="field-group"><label class="form-label">Related project / job (optional)</label><select class="form-select" name="project_id"><option value="">General stock purchase</option>{% for project in projects %}<option value="{{ project.id }}">{{ project.reference or ('JOB-' ~ project.id) }} · {{ project.project_name }}</option>{% endfor %}</select></div></div><div class="table-responsive mt-3"><table class="table table-sm align-middle"><thead><tr><th>Item</th><th style="width:150px">Quantity</th><th style="width:180px">Unit cost</th></tr></thead><tbody>{% for i in range(4) %}<tr><td><select class="form-select" name="item_id"><option value="">Select stock item</option>{% for item in items %}<option value="{{ item.id }}">{{ item.name }} ({{ item.sku or 'No SKU' }})</option>{% endfor %}</select></td><td><input class="form-control" type="number" min="0" step="0.001" name="quantity" value="0"></td><td><input class="form-control" type="number" min="0" step="0.01" name="unit_cost" value="0"></td></tr>{% endfor %}</tbody></table></div><div class="field-group"><label class="form-label">Notes</label><textarea class="form-control" rows="2" name="notes"></textarea></div><button class="btn btn-primary-custom mt-3" type="submit"><i class="bi bi-cart-plus"></i> Create purchase order</button></form>{% else %}<div class="empty-inline"><strong>Add a supplier and stock item first</strong><span>Use Inventory & stock to create the supplier directory and item catalogue.</span><a class="text-link" href="{{ url_for('inventory') }}">Open inventory <i class="bi bi-arrow-right"></i></a></div>{% endif %}</section>
-<section class="panel ops-section"><div class="panel-heading"><div><div class="section-kicker">PROCUREMENT REGISTER</div><h2>Purchase order history</h2></div><span class="heading-count">{{ orders|length }} orders</span></div>{% if orders %}<div class="purchase-order-list">{% for order in orders %}<details class="purchase-order-card"><summary><span><strong>{{ order.order_ref }}</strong><small>{{ order.supplier.name }} · {{ order.order_date.strftime('%d %b %Y') }}{% if order.project %} · {{ order.project.project_name }}{% endif %}</small></span><span><b>{{ order.currency }} {{ '{:,.2f}'.format(order.total_value) }}</b><small>{{ order.status }}{% if order.expected_date %} · Expected {{ order.expected_date.strftime('%d %b') }}{% endif %}</small></span><i class="bi bi-chevron-down"></i></summary><div class="purchase-order-body"><div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Item</th><th>Ordered</th><th>Received</th><th>Outstanding</th><th>Unit cost</th></tr></thead><tbody>{% for line in order.items %}<tr><td>{{ line.item.name }}</td><td>{{ line.ordered_qty }}</td><td>{{ line.received_qty }}</td><td>{{ line.remaining_qty }}</td><td>{{ order.currency }} {{ '{:,.2f}'.format(line.unit_cost) }}</td></tr>{% endfor %}</tbody></table></div>{% if order.status not in ['Received','Cancelled'] %}<form method="post" action="{{ url_for('receive_purchase_order', order_id=order.id) }}" class="receive-order-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><div class="field-group"><label class="form-label">Received date</label><input class="form-control" type="date" name="received_date" value="{{ today.isoformat() }}"></div><div class="receive-lines">{% for line in order.items %}{% if line.remaining_qty > 0 %}<div class="receive-line"><label>{{ line.item.name }} <small>Outstanding: {{ line.remaining_qty }} {{ line.item.unit }}</small></label><input class="form-control" type="number" name="received_{{ line.id }}" min="0" max="{{ line.remaining_qty }}" step="0.001" value="0"></div>{% endif %}{% endfor %}</div><button class="btn btn-primary-custom" type="submit"><i class="bi bi-box-arrow-in-down"></i> Receive selected quantities</button></form>{% endif %}</div></details>{% endfor %}</div>{% else %}<div class="empty-inline"><strong>No purchase orders yet</strong><span>Supplier orders will appear here.</span></div>{% endif %}</section>
+{% set f = form_data|default({}) %}{% set form_lines = form_lines|default([]) %}
+<div class="page-heading"><div><div class="section-kicker">SUPPLIER PROCUREMENT</div><h1>Purchase <em>orders.</em></h1><p>Create supplier orders, print them for the supplier, and receive stock fully or in partial deliveries.</p></div><a class="btn btn-secondary-custom" href="{{ url_for('inventory') }}"><i class="bi bi-box-seam"></i> Inventory</a></div>
+<section class="panel ops-section"><div class="panel-heading"><div><div class="section-kicker">NEW PROCUREMENT</div><h2>Create purchase order</h2><p class="panel-subtitle">Pick a supplier and items from your lists, or just type a new supplier or item name and it will be added for you.</p></div></div>
+<form method="post" id="purchaseOrderForm"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<div class="form-grid">
+<div class="field-group"><label class="form-label">Supplier</label><select class="form-select" name="supplier_id" id="poSupplier"><option value="">New supplier (type name below)</option>{% for supplier in suppliers %}<option value="{{ supplier.id }}" {% if f.get('supplier_id')|string == supplier.id|string %}selected{% endif %}>{{ supplier.name }}</option>{% endfor %}</select></div>
+<div class="field-group" id="poNewSupplier"><label class="form-label">New supplier name</label><input class="form-control" name="new_supplier_name" value="{{ f.get('new_supplier_name','') }}" maxlength="180" placeholder="Supplier name"></div>
+<div class="field-group"><label class="form-label">Currency</label><select class="form-select" name="currency" id="poCurrency">{% for c in ['LKR','USD','EUR','GBP'] %}<option {% if f.get('currency')==c %}selected{% endif %}>{{ c }}</option>{% endfor %}</select></div>
+<div class="field-group"><label class="form-label">Expected delivery</label><input class="form-control" type="date" name="expected_date" value="{{ f.get('expected_date','') }}"></div>
+<div class="field-group"><label class="form-label">Supplier reference</label><input class="form-control" name="reference" value="{{ f.get('reference','') }}"></div>
+<div class="field-group"><label class="form-label">Related project / job (optional)</label><select class="form-select" name="project_id"><option value="">General stock purchase</option>{% for project in projects %}<option value="{{ project.id }}" {% if f.get('project_id')|string == project.id|string %}selected{% endif %}>{{ project.reference or ('JOB-' ~ project.id) }} · {{ project.project_name }}</option>{% endfor %}</select></div>
+</div>
+<div class="table-responsive mt-3"><table class="table table-sm align-middle po-lines" id="poLines"><thead><tr><th>Stock item</th><th>Or new item name</th><th style="width:90px">Unit</th><th style="width:130px">Quantity</th><th style="width:150px">Unit cost</th><th style="width:150px" class="text-end">Line total</th><th style="width:44px"></th></tr></thead><tbody>
+{% set rows = form_lines if form_lines else [('', '', '', '', '')] * 3 %}
+{% for item_id, new_name, unit, qty, cost in rows %}<tr><td><select class="form-select po-item" name="item_id"><option value="">Choose item…</option>{% for item in items %}<option value="{{ item.id }}" data-cost="{{ '%.2f'|format(item.average_unit_cost or 0) }}" data-currency="{{ item.currency }}" {% if item_id|string == item.id|string %}selected{% endif %}>{{ item.name }} ({{ item.sku or 'No SKU' }}) · {{ item.currency }}</option>{% endfor %}</select></td><td><input class="form-control" name="new_item_name" value="{{ new_name }}" maxlength="180" placeholder="Not in list? Type name"></td><td><input class="form-control" name="new_item_unit" value="{{ unit }}" placeholder="pcs" maxlength="32"></td><td><input class="form-control po-qty" type="number" min="0" step="0.001" name="quantity" value="{{ qty }}" placeholder="0"></td><td><input class="form-control po-cost" type="number" min="0" step="0.01" name="unit_cost" value="{{ cost }}" placeholder="0.00"></td><td class="text-end po-total">0.00</td><td><button class="btn btn-secondary-custom po-remove" type="button" aria-label="Remove line"><i class="bi bi-x-lg"></i></button></td></tr>{% endfor %}
+</tbody><tfoot><tr><td colspan="5" class="text-end"><strong>Order total</strong></td><td class="text-end"><strong id="poGrand">0.00</strong></td><td></td></tr></tfoot></table></div>
+<button class="btn btn-secondary-custom" type="button" id="poAddLine"><i class="bi bi-plus-lg"></i> Add line</button>
+<div class="field-group mt-3"><label class="form-label">Notes</label><textarea class="form-control" rows="2" name="notes">{{ f.get('notes','') }}</textarea></div>
+<button class="btn btn-primary-custom mt-3" type="submit"><i class="bi bi-cart-plus"></i> Create purchase order</button></form></section>
+<section class="panel ops-section"><div class="panel-heading"><div><div class="section-kicker">PROCUREMENT REGISTER</div><h2>Purchase order history</h2></div><span class="heading-count">{{ orders|length }} orders</span></div>
+{% if orders %}<div class="purchase-order-list">{% for order in orders %}<details class="purchase-order-card" id="po-{{ order.id }}"><summary><span><strong>{{ order.order_ref }}</strong><small>{{ order.supplier.name }} · {{ order.order_date.strftime('%d %b %Y') }}{% if order.project %} · {{ order.project.project_name }}{% endif %}</small></span><span><b>{{ order.currency }} {{ '{:,.2f}'.format(order.total_value) }}</b><small>{{ order.status }}{% if order.expected_date %} · Expected {{ order.expected_date.strftime('%d %b') }}{% endif %}</small></span><i class="bi bi-chevron-down"></i></summary><div class="purchase-order-body">
+<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Item</th><th>Ordered</th><th>Received</th><th>Outstanding</th><th>Unit cost</th></tr></thead><tbody>{% for line in order.items %}<tr><td>{{ line.item.name }}</td><td>{{ line.ordered_qty }}</td><td>{{ line.received_qty }}</td><td>{{ line.remaining_qty }}</td><td>{{ order.currency }} {{ '{:,.2f}'.format(line.unit_cost) }}</td></tr>{% endfor %}</tbody></table></div>
+<div class="po-actions"><a class="btn btn-secondary-custom" href="{{ url_for('purchase_order_pdf', order_id=order.id) }}"><i class="bi bi-file-pdf"></i> Download PDF</a>{% if order.status == 'Ordered' %}<form method="post" action="{{ url_for('cancel_purchase_order', order_id=order.id) }}" data-confirm="Cancel this purchase order?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-reject-small" type="submit"><i class="bi bi-x-circle"></i> Cancel order</button></form>{% endif %}</div>
+{% if order.status not in ['Received','Cancelled'] %}<form method="post" action="{{ url_for('receive_purchase_order', order_id=order.id) }}" class="receive-order-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><div class="field-group"><label class="form-label">Received date</label><input class="form-control" type="date" name="received_date" value="{{ today.isoformat() }}"></div><div class="receive-lines">{% for line in order.items %}{% if line.remaining_qty > 0 %}<div class="receive-line"><label>{{ line.item.name }} <small>Outstanding: {{ line.remaining_qty }} {{ line.item.unit }}</small></label><input class="form-control" type="number" name="received_{{ line.id }}" min="0" max="{{ line.remaining_qty }}" step="0.001" value="0"></div>{% endif %}{% endfor %}</div><button class="btn btn-primary-custom" type="submit"><i class="bi bi-box-arrow-in-down"></i> Receive selected quantities</button></form>{% endif %}
+</div></details>{% endfor %}</div>{% else %}<div class="empty-inline"><strong>No purchase orders yet</strong><span>Supplier orders will appear here.</span></div>{% endif %}</section>
+<script>
+(function () {
+  var body = document.querySelector('#poLines tbody');
+  var grand = document.getElementById('poGrand');
+  var currency = document.getElementById('poCurrency');
+  var supplier = document.getElementById('poSupplier');
+  var newSupplier = document.getElementById('poNewSupplier');
+  function recalc() {
+    var sum = 0;
+    body.querySelectorAll('tr').forEach(function (row) {
+      var q = parseFloat(row.querySelector('.po-qty').value) || 0;
+      var c = parseFloat(row.querySelector('.po-cost').value) || 0;
+      row.querySelector('.po-total').textContent = (q * c).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+      sum += q * c;
+    });
+    grand.textContent = sum.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  }
+  function syncSupplier() { newSupplier.style.display = supplier.value ? 'none' : ''; }
+  body.addEventListener('input', recalc);
+  body.addEventListener('change', function (e) {
+    if (e.target.classList.contains('po-item')) {
+      var opt = e.target.selectedOptions[0], row = e.target.closest('tr');
+      if (opt && opt.value) {
+        var cost = row.querySelector('.po-cost');
+        if (!cost.value || parseFloat(cost.value) === 0) cost.value = opt.dataset.cost;
+        if (opt.dataset.currency && currency.value !== opt.dataset.currency) currency.value = opt.dataset.currency;
+        row.querySelector('[name=new_item_name]').value = '';
+      }
+      recalc();
+    }
+  });
+  body.addEventListener('click', function (e) {
+    var btn = e.target.closest('.po-remove');
+    if (!btn) return;
+    if (body.querySelectorAll('tr').length > 1) btn.closest('tr').remove(); else btn.closest('tr').querySelectorAll('input,select').forEach(function (el) { el.value = ''; });
+    recalc();
+  });
+  document.getElementById('poAddLine').addEventListener('click', function () {
+    var clone = body.querySelector('tr').cloneNode(true);
+    clone.querySelectorAll('input').forEach(function (el) { el.value = ''; });
+    clone.querySelectorAll('select').forEach(function (el) { el.selectedIndex = 0; });
+    body.appendChild(clone);
+  });
+  supplier.addEventListener('change', syncSupplier);
+  syncSupplier(); recalc();
+})();
+</script>
 {% endblock %}

@@ -6,4 +6,3 @@ SQLAlchemy==2.0.58
 psycopg[binary]==3.3.9
 gunicorn==27.0.1
 reportlab==4.4.9
-cryptography>=43,<47

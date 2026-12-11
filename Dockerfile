@@ -21,5 +21,5 @@ USER appuser
 
 EXPOSE 8080
 
-# PORT is supplied by Railway and several other PaaS providers.
-CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:${PORT:-8080} --workers ${WEB_CONCURRENCY:-1} --threads ${GUNICORN_THREADS:-4} --timeout 120 --access-logfile - --error-logfile - app:app"]
+# PORT is supplied by Railway; gunicorn.conf.py reads PORT and the other settings.
+CMD ["gunicorn", "-c", "gunicorn.conf.py", "app:app"]

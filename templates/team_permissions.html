@@ -1,31 +1,208 @@
 {% extends 'base.html' %}
-{% block title %}Individual permissions · FRIEDEN PROXY{% endblock %}
-{% block crumb %}Individual permissions{% endblock %}
+{% block title %}Access control · FRIEDEN PROXY{% endblock %}
+{% block crumb %}Access control{% endblock %}
 {% block content %}
-<div class="page-heading"><div><div class="section-kicker">MANAGEMENT DELEGATION</div><h1>Individual <em>permissions.</em></h1><p>Give selected employees additional operational features without changing their base role.</p></div></div>
-<div class="owner-control-banner"><span class="owner-control-icon"><i class="bi bi-shield-lock-fill"></i></span><div><strong>Management-controlled additional access</strong><span>Management can grant only the operational permissions shown here. Platform Owner account creation, account deletion, role changes and sensitive approvals remain protected.</span></div></div>
-<div class="team-layout">
-  <section class="panel team-list-panel"><div class="panel-heading"><div><div class="section-kicker">SELECT AN EMPLOYEE</div><h2>Employee accounts</h2><p class="panel-subtitle">Select any non-owner employee to review their access.</p></div></div>
-    <div class="team-list">{% for user in users %}<a class="team-row access-user-row permission-user-link {% if selected_user and selected_user.id == user.id %}selected{% endif %}" href="{{ url_for('manage_team_permissions', user_id=user.id) }}"><span class="company-avatar">{{ user.full_name[:1]|upper }}</span><div class="team-member-info"><strong>{{ user.full_name }}</strong><span>{{ user.email }}</span><small>{{ role_labels.get(user.role, user.role) }} · {{ 'Active' if user.active else 'Disabled' }}</small></div><i class="bi bi-chevron-right"></i></a>{% else %}<div class="empty-inline"><strong>No employee accounts</strong><span>Ask the Platform Owner to create employee accounts first.</span></div>{% endfor %}</div>
-  </section>
-  <section class="panel add-member-panel">
-    {% if selected_user %}
-    <div class="panel-heading"><div><div class="section-kicker">ADDITIONAL ACCESS</div><h2>{{ selected_user.full_name }}</h2><small>{{ role_labels.get(selected_user.role, selected_user.role) }} · Default role access is retained.</small></div><span class="side-card-icon"><i class="bi bi-person-gear"></i></span></div>
-    {% if selected_user.role == 'management' %}
-      <div class="quote-approval-hint"><i class="bi bi-shield-check"></i><span>Management accounts already inherit the standard management capabilities. This page cannot remove their role access or grant Platform Owner privileges. Use it to add optional capabilities to Technical Team and Worker accounts.</span></div>
-      <div class="permission-group"><strong>Standard Management access</strong>{% for key, label in permission_catalog.items() %}{% if key in base_permissions %}<label class="permission-option"><input type="checkbox" checked disabled><span>{{ label }} <small>(included in Management role)</small></span></label>{% endif %}{% endfor %}</div>
-    {% else %}
-    <form method="post" action="{{ url_for('manage_team_permissions') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="user_id" value="{{ selected_user.id }}">
-      <div class="permission-group"><strong>Client records</strong>{% for key in ['clients.view','clients.manage'] %}<label class="permission-option"><input type="checkbox" name="permissions" value="{{ key }}" {% if key in effective_permissions %}checked{% endif %} {% if key in base_permissions or (key in effective_permissions and key not in granted_permissions) %}disabled{% endif %}><span>{{ permission_catalog[key] }}{% if key in base_permissions %} <small>(included in role)</small>{% elif key in effective_permissions and key not in granted_permissions %} <small>(required by another permission)</small>{% endif %}</span></label>{% endfor %}</div>
-      <div class="permission-group"><strong>Quotations</strong>{% for key in ['quotations.view','quotations.create','quotations.edit','quotations.mark_sent','quotations.download'] %}<label class="permission-option"><input type="checkbox" name="permissions" value="{{ key }}" {% if key in effective_permissions %}checked{% endif %} {% if key in base_permissions or (key in effective_permissions and key not in granted_permissions) %}disabled{% endif %}><span>{{ permission_catalog[key] }}{% if key in base_permissions %} <small>(included in role)</small>{% elif key in effective_permissions and key not in granted_permissions %} <small>(required by another permission)</small>{% endif %}</span></label>{% endfor %}</div>
-      <div class="permission-group"><strong>Invoices</strong>{% for key in ['invoices.view','invoices.create','invoices.edit','invoices.download','invoices.update_status'] %}<label class="permission-option"><input type="checkbox" name="permissions" value="{{ key }}" {% if key in effective_permissions %}checked{% endif %} {% if key in base_permissions or (key in effective_permissions and key not in granted_permissions) %}disabled{% endif %}><span>{{ permission_catalog[key] }}{% if key in base_permissions %} <small>(included in role)</small>{% elif key in effective_permissions and key not in granted_permissions %} <small>(required by another permission)</small>{% endif %}</span></label>{% endfor %}</div>
-      <div class="permission-group"><strong>Jobs & technical operations</strong>{% for key in ['jobs.view_all','jobs.manage','jobs.assign','jobs.assign_workers'] %}<label class="permission-option"><input type="checkbox" name="permissions" value="{{ key }}" {% if key in effective_permissions %}checked{% endif %} {% if key in base_permissions or (key in effective_permissions and key not in granted_permissions) %}disabled{% endif %}><span>{{ permission_catalog[key] }}{% if key in base_permissions %} <small>(included in role)</small>{% elif key in effective_permissions and key not in granted_permissions %} <small>(required by another permission)</small>{% endif %}</span></label>{% endfor %}</div>
-      <div class="permission-group"><strong>Reports</strong>{% for key in ['reports.view','reports.export'] %}<label class="permission-option"><input type="checkbox" name="permissions" value="{{ key }}" {% if key in effective_permissions %}checked{% endif %} {% if key in base_permissions or (key in effective_permissions and key not in granted_permissions) %}disabled{% endif %}><span>{{ permission_catalog[key] }}{% if key in base_permissions %} <small>(included in role)</small>{% elif key in effective_permissions and key not in granted_permissions %} <small>(required by another permission)</small>{% endif %}</span></label>{% endfor %}</div>
-      <div class="form-actions-bar"><a class="btn btn-secondary-custom" href="{{ url_for('manage_team_permissions', user_id=selected_user.id) }}">Cancel</a><button class="btn btn-primary-custom" type="submit"><i class="bi bi-shield-check"></i> Save permissions</button></div>
+{% set role_tone = {'owner': 'owner', 'management': 'management', 'technical': 'technical', 'worker': 'worker'} %}
+<div class="page-heading"><div><div class="section-kicker">ACCESS CONTROL</div><h1>Who can <em>do what.</em></h1><p>Start from a person's role, then switch individual abilities on or off. Changes apply the next time they open a page.</p></div>{% if is_owner %}<a class="btn btn-secondary-custom" href="{{ url_for('accounts') }}"><i class="bi bi-person-plus"></i> Users &amp; accounts</a>{% endif %}</div>
+
+<div class="acl-kpis">
+  <div class="acl-kpi"><span class="acl-kpi-icon"><i class="bi bi-people"></i></span><div><strong>{{ overview.people }}</strong><small>Team accounts</small></div></div>
+  <div class="acl-kpi"><span class="acl-kpi-icon acl-tone-green"><i class="bi bi-person-check"></i></span><div><strong>{{ overview.active }}</strong><small>Active now</small></div></div>
+  <div class="acl-kpi"><span class="acl-kpi-icon acl-tone-blue"><i class="bi bi-diagram-3"></i></span><div><strong>{{ overview.by_role.management }} · {{ overview.by_role.technical }} · {{ overview.by_role.worker }}</strong><small>Managers · Technical · Workers</small></div></div>
+  <div class="acl-kpi"><span class="acl-kpi-icon acl-tone-amber"><i class="bi bi-sliders"></i></span><div><strong>{{ overview.customised }}</strong><small>With custom access</small></div></div>
+</div>
+
+<div class="acl-rules">
+  <span><i class="bi bi-person-gear"></i><b>Managers</b> can assign anyone to anything.</span>
+  <span><i class="bi bi-lock"></i><b>Workers</b> can never assign people to jobs, visits or tasks.</span>
+  <span><i class="bi bi-patch-check"></i><b>Repairs</b> are approved by a manager only.</span>
+</div>
+
+<div class="acl-tabs" role="tablist">
+  <button type="button" class="acl-tab active" data-tab="people" role="tab"><i class="bi bi-person-lock"></i> People &amp; access</button>
+  <button type="button" class="acl-tab" data-tab="matrix" role="tab"><i class="bi bi-grid-3x3-gap"></i> Role matrix</button>
+</div>
+
+<div class="acl-pane" id="pane-people">
+<div class="acl-layout">
+  <aside class="panel acl-people">
+    <div class="acl-people-head">
+      <div class="acl-search"><i class="bi bi-search"></i><input id="aclPersonSearch" type="search" placeholder="Search people..." autocomplete="off"></div>
+      <div class="acl-chips" id="aclRoleChips"><button type="button" class="active" data-role="">All</button><button type="button" data-role="management">Managers</button><button type="button" data-role="technical">Technical</button><button type="button" data-role="worker">Workers</button></div>
+    </div>
+    <div class="acl-people-list" id="aclPeople">
+      {% for user in users %}{% set st = user_stats[user.id] %}
+      <a class="acl-person {% if selected_user and selected_user.id == user.id %}selected{% endif %}" data-role="{{ user.role }}" data-search="{{ (user.full_name ~ ' ' ~ user.email)|lower }}" href="{{ url_for('manage_team_permissions', user_id=user.id) }}">
+        <span class="acl-avatar acl-role-{{ user.role }}">{{ user.full_name[:1]|upper }}</span>
+        <span class="acl-person-info"><strong>{{ user.full_name }}</strong><small>{{ user.email }}</small>
+          <span class="acl-badges"><em class="acl-role-pill acl-role-{{ user.role }}">{{ role_labels.get(user.role, user.role) }}</em>{% if not user.active %}<em class="acl-pill acl-pill-off">Disabled</em>{% endif %}{% if st.added %}<em class="acl-pill acl-pill-add">+{{ st.added }}</em>{% endif %}{% if st.removed %}<em class="acl-pill acl-pill-rem">−{{ st.removed }}</em>{% endif %}</span></span>
+        <i class="bi bi-chevron-right"></i>
+      </a>
+      {% else %}<div class="empty-inline"><strong>No team accounts yet</strong><span>The Platform Owner can add people under Users &amp; accounts.</span></div>{% endfor %}
+      <div class="empty-inline acl-none" id="aclNone" hidden><strong>No match</strong><span>Try a different name or role.</span></div>
+    </div>
+  </aside>
+
+  <section class="acl-editor">
+  {% if selected_user %}
+    {% set total_keys = namespace(n=0) %}{% for g, ks in permission_groups %}{% for k in ks %}{% if k in permission_catalog %}{% set total_keys.n = total_keys.n + 1 %}{% endif %}{% endfor %}{% endfor %}
+    <form method="post" id="aclForm"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="user_id" value="{{ selected_user.id }}">
+    <div class="panel acl-person-card">
+      <span class="acl-avatar acl-avatar-lg acl-role-{{ selected_user.role }}">{{ selected_user.full_name[:1]|upper }}</span>
+      <div class="acl-person-main"><div class="section-kicker">ACCESS FOR</div><h2>{{ selected_user.full_name }}</h2><small>{{ selected_user.email }} · {{ 'Active' if selected_user.active else 'Disabled' }}</small>
+        <div class="acl-badges"><em class="acl-role-pill acl-role-{{ selected_user.role }}">{{ role_labels.get(selected_user.role, selected_user.role) }}</em><em class="acl-pill">Role preset</em></div></div>
+      <div class="acl-meter"><div class="acl-meter-top"><strong id="aclOnCount">0</strong><span>of {{ total_keys.n }} abilities on</span></div><div class="acl-meter-bar"><i id="aclMeterFill"></i></div></div>
+    </div>
+
+    <div class="acl-toolbar">
+      <div class="acl-search acl-search-wide"><i class="bi bi-funnel"></i><input id="aclPermSearch" type="search" placeholder="Filter abilities, e.g. invoice, assign, repair..." autocomplete="off"></div>
+      <div class="acl-chips" id="aclStateChips"><button type="button" class="active" data-state="">All</button><button type="button" data-state="on">On</button><button type="button" data-state="off">Off</button><button type="button" data-state="changed">Changed</button></div>
+    </div>
+
+    <div class="acl-groups">
+    {% for group_label, keys in permission_groups %}{% set present = keys|select('in', permission_catalog)|list %}{% if present %}
+      <section class="panel acl-group" data-group>
+        <header class="acl-group-head"><div><strong>{{ group_label }}</strong><small data-group-count></small></div>
+          <div class="acl-group-actions"><button type="button" data-all>All</button><button type="button" data-none>None</button></div></header>
+        <div class="acl-rows">
+        {% for key in present %}{% set on = key in effective_permissions %}{% set blocked = key in blocked_permissions %}{% set locked = (key not in acting_permissions) or blocked %}
+          <label class="acl-row {% if locked and not on %}is-locked{% endif %}" data-row data-search="{{ (permission_catalog[key] ~ ' ' ~ key)|lower }}" data-initial="{{ 1 if on else 0 }}">
+            <span class="acl-switch"><input type="checkbox" name="permissions" value="{{ key }}" data-key="{{ key }}" {% if on %}checked{% endif %} {% if blocked or (locked and not on) %}disabled{% endif %}><i></i></span>
+            <span class="acl-row-text"><span class="acl-row-label">{{ permission_catalog[key] }}</span>
+              <span class="acl-row-tags">{% if blocked %}<em class="acl-pill acl-pill-lock"><i class="bi bi-lock-fill"></i> Not available for this role</em>{% elif locked and not on %}<em class="acl-pill acl-pill-lock"><i class="bi bi-lock-fill"></i> Only the Platform Owner can grant</em>{% elif key in role_defaults and on %}<em class="acl-pill">Role default</em>{% elif key in role_defaults and not on %}<em class="acl-pill acl-pill-rem">Removed from role</em>{% elif on %}<em class="acl-pill acl-pill-add">Added</em>{% endif %}</span></span>
+          </label>
+        {% endfor %}
+        </div>
+      </section>
+    {% endif %}{% endfor %}
+    <div class="empty-inline" id="aclNoPerm" hidden><strong>No abilities match</strong><span>Clear the filter to see everything.</span></div>
+    </div>
+
+    <div class="acl-savebar" id="aclSaveBar">
+      <div class="acl-changes"><i class="bi bi-pencil-square"></i><span id="aclChangeText">No unsaved changes</span></div>
+      <div class="acl-save-actions">
+        <button class="btn btn-secondary-custom" type="submit" name="reset" value="1" data-confirm-click="Reset this person to their role's default access?"><i class="bi bi-arrow-counterclockwise"></i> Reset to role defaults</button>
+        <button class="btn btn-primary-custom" type="submit" id="aclSave"><i class="bi bi-shield-check"></i> Save access</button>
+      </div>
+    </div>
+    <p class="panel-subtitle acl-note">Some abilities depend on others. Switching one on also switches on what it needs; switching one off also switches off what needs it.</p>
     </form>
-    {% endif %}
-    {% else %}<div class="empty-state"><span class="empty-icon"><i class="bi bi-person-lock"></i></span><h3>Select an employee</h3><p>Choose a non-owner employee account to manage additional permissions.</p></div>{% endif %}
+
+    {% if permission_history %}<section class="panel acl-history"><div class="panel-heading"><div><div class="section-kicker">AUDIT TRAIL</div><h2>Recent access changes</h2></div></div><div class="quote-history-list">{% for event in permission_history %}<div class="quote-history-row"><span class="quote-history-dot"></span><div><strong>{{ permission_catalog.get(event.permission_key, event.permission_key) }} · {{ 'Allowed' if event.granted else 'Removed' }}</strong><span>{{ event.created_at.strftime('%d %b %Y, %I:%M %p') }} · {{ event.changed_by.full_name if event.changed_by else 'Former user' }}</span></div></div>{% endfor %}</div></section>{% endif %}
+  {% else %}<div class="panel"><div class="empty-state"><span class="empty-icon"><i class="bi bi-person-lock"></i></span><h3>Select a person</h3><p>Choose a team account to review and change their access.</p></div></div>{% endif %}
   </section>
 </div>
-{% if selected_user and permission_history %}<section class="panel quote-detail-section mt-3"><div class="panel-heading"><div><div class="section-kicker">AUDIT TRAIL</div><h2>Recent permission changes</h2></div></div><div class="quote-history-list">{% for event in permission_history %}<div class="quote-history-row"><span class="quote-history-dot"></span><div><strong>{{ permission_catalog.get(event.permission_key, event.permission_key) }} · {{ 'Granted' if event.granted else 'Removed' }}</strong><span>{{ event.created_at.strftime('%d %b %Y, %I:%M %p') }} · {{ event.changed_by.full_name if event.changed_by else 'Former user' }}</span></div></div>{% endfor %}</div></section>{% endif %}
+</div>
+
+<div class="acl-pane" id="pane-matrix" hidden>
+  <section class="panel acl-matrix-panel">
+    <div class="panel-heading"><div><div class="section-kicker">ROLE PRESETS</div><h2>What each role can do by default</h2><small>Individual changes on the People tab are added on top of these presets.</small></div></div>
+    <div class="table-responsive"><table class="table acl-matrix align-middle"><thead><tr><th>Ability</th>{% for r in role_order %}<th class="text-center"><em class="acl-role-pill acl-role-{{ r }}">{{ role_labels.get(r, r) }}</em></th>{% endfor %}</tr></thead><tbody>
+    {% for group_label, rows in role_matrix %}<tr class="acl-matrix-group"><td colspan="{{ role_order|length + 1 }}">{{ group_label }}</td></tr>
+      {% for key, label, flags in rows %}<tr><td>{{ label }}</td>{% for r in role_order %}<td class="text-center">{% if flags[r] %}<i class="bi bi-check-circle-fill acl-yes"></i>{% else %}<i class="bi bi-dash acl-no"></i>{% endif %}</td>{% endfor %}</tr>{% endfor %}
+    {% endfor %}</tbody></table></div>
+  </section>
+</div>
+
+<script>
+(function () {
+  // Tabs
+  var tabs = document.querySelectorAll('.acl-tab');
+  function showTab(name) {
+    tabs.forEach(function (t) { t.classList.toggle('active', t.dataset.tab === name); });
+    document.getElementById('pane-people').hidden = name !== 'people';
+    document.getElementById('pane-matrix').hidden = name !== 'matrix';
+    try { history.replaceState(null, '', '#' + name); } catch (e) {}
+  }
+  tabs.forEach(function (t) { t.addEventListener('click', function () { showTab(t.dataset.tab); }); });
+  if (location.hash === '#matrix') showTab('matrix');
+
+  // People list filtering
+  var role = '', query = '';
+  function filterPeople() {
+    var shown = 0;
+    document.querySelectorAll('#aclPeople .acl-person').forEach(function (el) {
+      var ok = (!role || el.dataset.role === role) && (!query || el.dataset.search.indexOf(query) >= 0);
+      el.hidden = !ok; if (ok) shown++;
+    });
+    var none = document.getElementById('aclNone'); if (none) none.hidden = shown !== 0;
+  }
+  var ps = document.getElementById('aclPersonSearch');
+  if (ps) ps.addEventListener('input', function () { query = ps.value.trim().toLowerCase(); filterPeople(); });
+  document.querySelectorAll('#aclRoleChips button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('#aclRoleChips button').forEach(function (x) { x.classList.remove('active'); });
+      b.classList.add('active'); role = b.dataset.role; filterPeople();
+    });
+  });
+
+  var form = document.getElementById('aclForm');
+  if (!form) return;
+  var deps = {{ dependency_map|tojson }};
+  function box(key) { return form.querySelector('input[data-key="' + key + '"]'); }
+  var boxes = Array.prototype.slice.call(form.querySelectorAll('input[data-key]'));
+  var stateFilter = '', textFilter = '';
+
+  function need(key) { (deps[key] || []).forEach(function (d) { var b = box(d); if (b && !b.checked && !b.disabled) { b.checked = true; need(d); } }); }
+  function drop(key) { Object.keys(deps).forEach(function (k) { if ((deps[k] || []).indexOf(key) >= 0) { var b = box(k); if (b && b.checked && !b.disabled) { b.checked = false; drop(k); } } }); }
+
+  function refresh() {
+    var on = 0, added = 0, removed = 0;
+    boxes.forEach(function (b) {
+      var row = b.closest('[data-row]'), was = row.dataset.initial === '1';
+      if (b.checked) on++;
+      if (b.checked && !was) added++;
+      if (!b.checked && was) removed++;
+      row.classList.toggle('changed', b.checked !== was);
+    });
+    document.getElementById('aclOnCount').textContent = on;
+    document.getElementById('aclMeterFill').style.width = Math.round(on / Math.max(boxes.length, 1) * 100) + '%';
+    var txt = document.getElementById('aclChangeText'), bar = document.getElementById('aclSaveBar');
+    if (!added && !removed) { txt.textContent = 'No unsaved changes'; bar.classList.remove('dirty'); }
+    else { txt.textContent = 'Unsaved: ' + (added ? '+' + added + ' switched on' : '') + (added && removed ? ' · ' : '') + (removed ? '−' + removed + ' switched off' : ''); bar.classList.add('dirty'); }
+    form.querySelectorAll('[data-group]').forEach(function (g) {
+      var all = g.querySelectorAll('input[data-key]'), n = 0;
+      all.forEach(function (b) { if (b.checked) n++; });
+      g.querySelector('[data-group-count]').textContent = n + ' of ' + all.length + ' on';
+    });
+    applyFilters();
+  }
+  function applyFilters() {
+    var any = false;
+    form.querySelectorAll('[data-group]').forEach(function (g) {
+      var visible = 0;
+      g.querySelectorAll('[data-row]').forEach(function (row) {
+        var b = row.querySelector('input'), was = row.dataset.initial === '1';
+        var okText = !textFilter || row.dataset.search.indexOf(textFilter) >= 0;
+        var okState = !stateFilter || (stateFilter === 'on' && b.checked) || (stateFilter === 'off' && !b.checked) || (stateFilter === 'changed' && b.checked !== was);
+        row.hidden = !(okText && okState); if (!row.hidden) visible++;
+      });
+      g.hidden = visible === 0; if (visible) any = true;
+    });
+    document.getElementById('aclNoPerm').hidden = any;
+  }
+  form.addEventListener('change', function (e) {
+    var el = e.target; if (!el.dataset || !el.dataset.key) return;
+    if (el.checked) need(el.dataset.key); else drop(el.dataset.key);
+    refresh();
+  });
+  form.querySelectorAll('[data-all]').forEach(function (btn) { btn.addEventListener('click', function () {
+    btn.closest('[data-group]').querySelectorAll('input[data-key]').forEach(function (b) { if (!b.disabled && !b.checked) { b.checked = true; need(b.dataset.key); } }); refresh(); }); });
+  form.querySelectorAll('[data-none]').forEach(function (btn) { btn.addEventListener('click', function () {
+    btn.closest('[data-group]').querySelectorAll('input[data-key]').forEach(function (b) { if (!b.disabled && b.checked) { b.checked = false; drop(b.dataset.key); } }); refresh(); }); });
+  var pf = document.getElementById('aclPermSearch');
+  pf.addEventListener('input', function () { textFilter = pf.value.trim().toLowerCase(); applyFilters(); });
+  document.querySelectorAll('#aclStateChips button').forEach(function (b) { b.addEventListener('click', function () {
+    document.querySelectorAll('#aclStateChips button').forEach(function (x) { x.classList.remove('active'); });
+    b.classList.add('active'); stateFilter = b.dataset.state; applyFilters(); }); });
+  form.querySelectorAll('[data-confirm-click]').forEach(function (btn) {
+    btn.addEventListener('click', function (ev) { if (!window.confirm(btn.getAttribute('data-confirm-click'))) ev.preventDefault(); });
+  });
+  form.addEventListener('submit', function (ev) {
+    var bar = document.getElementById('aclSaveBar');
+    if (ev.submitter && ev.submitter.id === 'aclSave' && !bar.classList.contains('dirty')) { ev.preventDefault(); }
+  });
+  refresh();
+})();
+</script>
 {% endblock %}

@@ -53,7 +53,7 @@ def test_management_can_delegate_additional_features_to_individual_worker():
 
 
 def test_unknown_or_privileged_permissions_in_database_are_ignored():
-    employee = user("worker", ["accounts.manage", "users.permissions_manage", "quotations.approve", "made.up.permission"])
+    employee = user("worker", ["accounts.manage", "users.permissions_manage", "made.up.permission"])
     assert extra_permissions_for(employee) == set()
     assert not has_permission(employee, "accounts.manage")
     assert not has_permission(employee, "users.permissions_manage")
@@ -84,14 +84,15 @@ def test_management_can_only_delegate_permissions_it_is_allowed_to_grant():
     assert "quotations.download" in GRANTABLE_BY_MANAGEMENT
     assert "invoices.download" in GRANTABLE_BY_MANAGEMENT
     assert "jobs.assign_workers" in GRANTABLE_BY_MANAGEMENT
-    assert "quotations.approve" not in GRANTABLE_BY_MANAGEMENT
+    from permissions import OWNER_ONLY_DELEGATION
+    assert "quotations.approve" in GRANTABLE_BY_MANAGEMENT and "quotations.approve" in OWNER_ONLY_DELEGATION
     assert "users.permissions_manage" not in GRANTABLE_BY_MANAGEMENT
     assert "accounts.manage" not in GRANTABLE_BY_MANAGEMENT
 
 
 def test_management_delegation_cannot_grant_platform_owner_or_privilege_controls():
     from permissions import GRANTABLE_BY_MANAGEMENT
-    forbidden = {"accounts.manage", "users.permissions_manage", "users.create", "users.delete", "quotations.approve"}
+    forbidden = {"accounts.manage", "users.permissions_manage", "users.create", "users.delete"}
     assert forbidden.isdisjoint(GRANTABLE_BY_MANAGEMENT)
 
 
@@ -116,13 +117,56 @@ def test_technical_and_worker_have_restricted_operational_defaults():
 
 
 def test_inventory_and_document_delegations_gain_required_dependencies():
-    employee = user("worker", ["inventory.issue", "documents.upload", "tasks.manage"])
+    employee = user("technical", ["inventory.issue", "documents.upload", "tasks.manage"])
     assert has_permission(employee, "inventory.view")
     assert has_permission(employee, "documents.view_assigned")
     assert has_permission(employee, "tasks.view_all")
+
+
+def test_workers_can_never_assign_even_if_granted():
+    from permissions import ASSIGNMENT_PERMISSIONS
+    worker = user("worker", list(ASSIGNMENT_PERMISSIONS) + ["quickjobs.approve"])
+    for key in ASSIGNMENT_PERMISSIONS:
+        assert not has_permission(worker, key)
+    assert not has_permission(worker, "quickjobs.approve")
+
+
+def test_managers_can_assign_anyone_and_approve_repairs():
+    manager = user("management", [])
+    for key in ("jobs.assign", "jobs.assign_workers", "tasks.manage", "services.schedule", "quickjobs.approve"):
+        assert has_permission(manager, key)
+    technician = user("technical", ["quickjobs.approve"])
+    assert not has_permission(technician, "quickjobs.approve")
+    assert has_permission(technician, "quickjobs.update_assigned")
 
 
 def test_management_cannot_delegate_account_or_platform_owner_controls():
     from permissions import GRANTABLE_BY_MANAGEMENT
     forbidden = {"accounts.manage", "users.permissions_manage", "users.create", "users.delete", "*"}
     assert forbidden.isdisjoint(GRANTABLE_BY_MANAGEMENT)
+
+
+def test_owner_can_grant_approval_and_remove_role_defaults():
+    from permissions import permissions_for
+    approver = user("worker", ["quotations.approve"])
+    assert has_permission(approver, "quotations.approve")
+    assert has_permission(approver, "quotations.view")  # dependency pulled in
+
+    class Restricted:
+        role = "management"
+        extra_permissions = "[]"
+        denied_permissions = '["clients.view", "payments.view"]'
+
+    effective = permissions_for(Restricted())
+    assert "clients.view" not in effective and "payments.view" not in effective
+    # Anything that cannot work without a removed permission is removed with it.
+    assert "quotations.create" not in effective and "invoices.create" not in effective
+    assert "payments.record" not in effective
+    assert "quotations.view" in effective
+
+
+def test_quick_jobs_and_sales_are_management_defaults_and_hidden_from_workers():
+    for key in ("quickjobs.view", "quickjobs.manage", "quickjobs.payments", "sales.view"):
+        assert has_permission("management", key)
+        assert not has_permission("worker", key)
+        assert not has_permission("technical", key)

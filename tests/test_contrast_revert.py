@@ -16,4 +16,4 @@ def test_layout_stabilization_rules_are_preserved():
 
 def test_base_uses_precontrast_shell_with_fresh_cache_key():
     assert "auth-session-pending" in BASE
-    assert "filename='app.css') }}?v=21" in BASE
+    assert "filename='app.css') }}?v=18" in BASE

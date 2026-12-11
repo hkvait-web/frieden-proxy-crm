@@ -1,0 +1,39 @@
+{% extends 'base.html' %}
+{% block title %}New quick job · FRIEDEN PROXY{% endblock %}
+{% block crumb %}New quick job{% endblock %}
+{% block content %}
+{% set f = form_data %}
+<div class="page-heading"><div><div class="section-kicker">DAILY REPAIRS</div><h1>New <em>quick job.</em></h1><p>Record the customer or company and the item. The technical team then repairs it and sends it to the manager for approval.</p></div><a class="btn btn-secondary-custom" href="{{ url_for('quick_jobs') }}"><i class="bi bi-arrow-left"></i> Back</a></div>
+<form method="post" class="panel ops-section"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<div class="form-grid">
+<div class="field-group"><label class="form-label">Date received</label><input class="form-control" type="date" name="job_date" value="{{ f.get('job_date') or today.isoformat() }}"></div>
+<div class="field-group"><label class="form-label" for="qjCustomer">Customer name <span class="text-muted">or company below *</span></label><input class="form-control" id="qjCustomer" name="customer_name" value="{{ f.get('customer_name','') }}" maxlength="180" placeholder="Person or walk-in customer name"></div>
+<div class="field-group"><label class="form-label">Phone</label><input class="form-control" name="customer_phone" value="{{ f.get('customer_phone','') }}" maxlength="60"></div>
+<div class="field-group"><label class="form-label" for="qjClient">Company name <span class="text-muted">or customer name above *</span></label><select class="form-select" id="qjClient" name="client_id"><option value="">Not a listed company</option>{% for client in clients %}<option value="{{ client.id }}" {% if f.get('client_id')|string == client.id|string %}selected{% endif %}>{{ client.company_name }}</option>{% endfor %}</select></div>
+<div class="field-group"><label class="form-label">Item being repaired *</label><input class="form-control" name="item_description" value="{{ f.get('item_description','') }}" required maxlength="240" placeholder="e.g. DVR 8-channel, amplifier, laptop"></div>
+<div class="field-group"><label class="form-label">Serial number</label><input class="form-control" name="serial_number" value="{{ f.get('serial_number','') }}" maxlength="120"></div>
+<div class="field-group"><label class="form-label">Assign to technician</label><select class="form-select" name="technician_id"><option value="">Unassigned</option>{% for person in staff %}<option value="{{ person.id }}" {% if f.get('technician_id')|string == person.id|string %}selected{% endif %}>{{ person.full_name }}</option>{% endfor %}</select></div>
+</div>
+<div class="field-group mt-3"><label class="form-label">Fault / work requested</label><textarea class="form-control" rows="2" name="fault_description">{{ f.get('fault_description','') }}</textarea></div>
+<div class="section-kicker mt-4">OPTIONAL: AGREED CHARGE AND ADVANCE</div>
+<div class="form-grid">
+<div class="field-group"><label class="form-label">Charge description</label><input class="form-control" name="initial_charge_description" value="{{ f.get('initial_charge_description','') }}" placeholder="Repair charge"></div>
+<div class="field-group"><label class="form-label">Agreed charge (LKR)</label><input class="form-control" type="number" min="0" step="0.01" name="initial_charge_amount" value="{{ f.get('initial_charge_amount','') }}"></div>
+{% if can_access('quickjobs.payments') %}<div class="field-group"><label class="form-label">Advance received (LKR)</label><input class="form-control" type="number" min="0" step="0.01" name="advance_amount" value="{{ f.get('advance_amount','') }}"></div>
+<div class="field-group"><label class="form-label">Advance method</label><select class="form-select" name="advance_method">{% for m in ['Cash','Bank transfer','Cheque','Card','Other'] %}<option {% if f.get('advance_method')==m %}selected{% endif %}>{{ m }}</option>{% endfor %}</select></div>{% endif %}
+</div>
+<div class="field-group mt-3"><label class="form-label">Internal notes</label><textarea class="form-control" rows="2" name="notes">{{ f.get('notes','') }}</textarea></div>
+<p class="panel-subtitle" id="qjNeed" hidden style="color:#b04e48">Enter the customer name or choose the company.</p>
+<div class="form-actions-bar"><a class="btn btn-secondary-custom" href="{{ url_for('quick_jobs') }}">Cancel</a><button class="btn btn-primary-custom" type="submit"><i class="bi bi-check2-circle"></i> Create quick job</button></div>
+</form>
+<script>
+(function () {
+  var form = document.querySelector('form.panel'), name = document.getElementById('qjCustomer'), client = document.getElementById('qjClient'), need = document.getElementById('qjNeed');
+  if (!form || !name || !client) return;
+  form.addEventListener('submit', function (e) {
+    if (!name.value.trim() && !client.value) { e.preventDefault(); need.hidden = false; name.focus(); } else { need.hidden = true; }
+  });
+  client.addEventListener('change', function () { if (client.value) need.hidden = true; });
+})();
+</script>
+{% endblock %}

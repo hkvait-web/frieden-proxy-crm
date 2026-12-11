@@ -1,8 +1,7 @@
 """Pure business calculations shared by invoices, payments and service reports."""
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from calendar import monthrange
-from datetime import date, datetime, time, timezone
-from zoneinfo import ZoneInfo
+from datetime import date
 
 CENT = Decimal("0.01")
 ZERO = Decimal("0.00")
@@ -39,30 +38,6 @@ def invoice_balance(subtotal, discount, advance, recorded_payments=0) -> Decimal
     if due < ZERO:
         raise ValueError("Payments cannot exceed the invoice total.")
     return due.quantize(CENT)
-
-
-
-def month_period_bounds(year: int, month: int, timezone_name: str = "Asia/Colombo"):
-    """Return local inclusive date bounds and UTC-naive timestamp bounds.
-
-    Application timestamps are stored as UTC-naive datetimes, while business
-    reporting periods follow the configured local timezone.
-    """
-    if isinstance(year, bool) or isinstance(month, bool) or not 2000 <= int(year) <= 2200 or not 1 <= int(month) <= 12:
-        raise ValueError("Select a valid month and year.")
-    year, month = int(year), int(month)
-    start_date = date(year, month, 1)
-    if month == 12:
-        next_start = date(year + 1, 1, 1)
-    else:
-        next_start = date(year, month + 1, 1)
-    end_date = next_start.fromordinal(next_start.toordinal() - 1)
-    zone = ZoneInfo(timezone_name)
-    start_local = datetime.combine(start_date, time.min, tzinfo=zone)
-    next_local = datetime.combine(next_start, time.min, tzinfo=zone)
-    start_utc = start_local.astimezone(timezone.utc).replace(tzinfo=None)
-    next_utc = next_local.astimezone(timezone.utc).replace(tzinfo=None)
-    return start_date, end_date, start_utc, next_utc
 
 
 def add_calendar_months(source_date: date, months: int) -> date:

@@ -1,0 +1,74 @@
+{% extends 'base.html' %}
+{% block title %}Pending approvals · FRIEDEN PROXY{% endblock %}
+{% block crumb %}Pending approvals{% endblock %}
+{% block content %}
+<div class="page-heading"><div><div class="section-kicker">APPROVAL QUEUE</div><h1>Pending <em>approvals.</em></h1><p>{% if tab == 'repairs' %}Finished repairs wait here for the manager. Approve a repair and it moves to completed, ready to invoice.{% else %}Every quotation waiting for a decision. Approve it, or send it back to the preparer with a note.{% endif %}</p></div>{% if tab == 'repairs' %}<a class="btn btn-secondary-custom" href="{{ url_for('quick_jobs') }}"><i class="bi bi-tools"></i> All quick jobs</a>{% else %}<a class="btn btn-secondary-custom" href="{{ url_for('quotations') }}"><i class="bi bi-file-earmark-text"></i> All quotations</a>{% endif %}</div>
+<div class="appr-tabs">
+{% if can_quotes %}<a class="appr-tab {% if tab == 'quotations' %}active{% endif %}" href="{{ url_for('approvals', tab='quotations') }}"><i class="bi bi-file-earmark-check"></i> Quotations{% if quote_count %}<b>{{ quote_count }}</b>{% endif %}</a>{% endif %}
+{% if can_repairs %}<a class="appr-tab {% if tab == 'repairs' %}active{% endif %}" href="{{ url_for('approvals', tab='repairs') }}"><i class="bi bi-tools"></i> Repair overview{% if repair_count %}<b>{{ repair_count }}</b>{% endif %}</a>{% endif %}
+</div>
+{% if tab == 'quotations' %}
+<div class="ops-kpi-grid"><div class="quote-kpi quote-kpi-amber"><span class="quote-kpi-label">WAITING FOR APPROVAL</span><strong>{{ pending|length }}</strong></div></div>
+<section class="panel ops-section"><div class="panel-heading"><div><div class="section-kicker">AWAITING DECISION</div><h2>Quotations to approve</h2></div></div>
+{% if pending %}<div class="table-responsive"><table class="table portfolio-table align-middle"><thead><tr><th>QUOTATION</th><th>CUSTOMER</th><th>PREPARED BY</th><th>SUBMITTED</th><th class="text-end">VALUE</th><th class="text-end">DECISION</th></tr></thead><tbody>
+{% for quote in pending %}<tr>
+<td><a class="quote-ref-link" href="{{ url_for('quotation_detail', quotation_id=quote.id) }}">{{ quote.display_ref }}</a><small class="cell-secondary">{{ quote.subject }}</small></td>
+<td><strong>{{ quote.customer_name_snapshot or quote.client.company_name }}</strong></td>
+<td>{{ quote.prepared_by_display }}</td>
+<td>{% set stamp = submitted.get(quote.id) %}{{ stamp.strftime('%d %b %Y, %I:%M %p') if stamp else quote.updated_at.strftime('%d %b %Y') }}</td>
+<td class="text-end"><strong>{{ quote.currency }} {{ '{:,.2f}'.format(quote.amount or 0) }}</strong></td>
+<td class="text-end"><div class="approval-actions">
+<a class="btn btn-secondary-custom" href="{{ url_for('quotation_pdf', quotation_id=quote.id) }}"><i class="bi bi-file-pdf"></i> PDF</a>
+{% if can_approve_quote(quote) %}
+<form method="post" action="{{ url_for('approve_quotation', quotation_id=quote.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="next" value="{{ url_for('approvals') }}"><button class="btn btn-primary-custom" type="submit"><i class="bi bi-check2-circle"></i> Approve</button></form>
+<form method="post" action="{{ url_for('return_quotation_to_draft', quotation_id=quote.id) }}" class="approval-return"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="next" value="{{ url_for('approvals') }}"><input class="form-control" name="note" maxlength="500" placeholder="Reason (optional)"><button class="btn btn-reject-small" type="submit"><i class="bi bi-arrow-counterclockwise"></i> Return</button></form>
+{% else %}<small class="cell-secondary">You prepared this one; another approver must decide.</small>{% endif %}
+</div></td></tr>{% endfor %}</tbody></table></div>
+{% else %}<div class="empty-state"><span class="empty-icon"><i class="bi bi-patch-check"></i></span><h3>Nothing waiting</h3><p>When a quotation is submitted for approval it appears here.</p></div>{% endif %}</section>
+{% if recent %}<section class="panel ops-section"><div class="panel-heading"><div><div class="section-kicker">RECENT</div><h2>Recently approved</h2></div></div><div class="table-responsive"><table class="table portfolio-table align-middle"><thead><tr><th>QUOTATION</th><th>CUSTOMER</th><th>APPROVED BY</th><th>APPROVED ON</th><th>STATUS</th></tr></thead><tbody>{% for quote in recent %}<tr><td><a class="quote-ref-link" href="{{ url_for('quotation_detail', quotation_id=quote.id) }}">{{ quote.display_ref }}</a></td><td>{{ quote.customer_name_snapshot or quote.client.company_name }}</td><td>{{ quote.approved_by_display }}</td><td>{{ quote.approved_at.strftime('%d %b %Y') }}</td><td><span class="quote-status quote-status-{{ quote.display_status|lower|replace(' ', '-') }}">{{ quote.display_status }}</span></td></tr>{% endfor %}</tbody></table></div></section>{% endif %}
+{% else %}
+<div class="repair-flow"><span>Received</span><i class="bi bi-arrow-right"></i><span>Technical team repairs</span><i class="bi bi-arrow-right"></i><span>Sent to approval</span><i class="bi bi-arrow-right"></i><span class="now">Manager approves</span><i class="bi bi-arrow-right"></i><span>Completed</span><i class="bi bi-arrow-right"></i><span>Invoice</span></div>
+<div class="ops-kpi-grid">
+<div class="quote-kpi"><span class="quote-kpi-label">RECEIVED</span><strong>{{ repair_counts['Received'] }}</strong></div>
+<div class="quote-kpi quote-kpi-blue"><span class="quote-kpi-label">IN REPAIR</span><strong>{{ repair_counts['In Repair'] }}</strong></div>
+<div class="quote-kpi quote-kpi-amber"><span class="quote-kpi-label">WAITING FOR PARTS</span><strong>{{ repair_counts['Waiting for Parts'] }}</strong></div>
+<div class="quote-kpi quote-kpi-red"><span class="quote-kpi-label">WAITING FOR APPROVAL</span><strong>{{ repair_counts['Pending Approval'] }}</strong></div>
+<div class="quote-kpi quote-kpi-green"><span class="quote-kpi-label">READY TO INVOICE</span><strong>{{ repair_ready|length }}</strong></div>
+</div>
+
+<section class="panel ops-section"><div class="panel-heading"><div><div class="section-kicker">AWAITING DECISION</div><h2>Repairs to approve</h2></div></div>
+{% if repair_pending %}<div class="table-responsive"><table class="table portfolio-table align-middle"><thead><tr><th>REPAIR</th><th>CUSTOMER</th><th>WORK DONE</th><th>TECHNICIAN</th><th>SUBMITTED</th><th class="text-end">CHARGES (LKR)</th><th class="text-end">DECISION</th></tr></thead><tbody>
+{% for job in repair_pending %}<tr>
+<td class="repair-cell"><a class="quote-ref-link" href="{{ url_for('quick_job_detail', job_id=job.id) }}">{{ job.job_ref }}</a><strong>{{ job.item_description }}</strong>{% if job.serial_number %}<small>S/N {{ job.serial_number }}</small>{% endif %}{% if job.fault_description %}<small>Fault: {{ job.fault_description|truncate(70) }}</small>{% endif %}</td>
+<td class="repair-cell"><strong>{{ job.customer_name }}</strong><small>{{ job.customer_phone or '' }}</small></td>
+<td><span class="repair-note">{{ (job.work_done or 'No notes provided.')|truncate(220) }}</span></td>
+<td class="repair-cell">{{ job.technician.full_name if job.technician else '—' }}<small>Sent by {{ job.submitted_by.full_name if job.submitted_by else '—' }}</small></td>
+<td>{{ job.submitted_at.strftime('%d %b %Y, %I:%M %p') if job.submitted_at else '—' }}</td>
+<td class="text-end"><strong>{{ '{:,.2f}'.format(job.charged) }}</strong>{% if job.charged <= 0 %}<small class="cell-secondary">No charges yet</small>{% endif %}</td>
+<td class="text-end"><div class="approval-actions">
+<a class="btn btn-secondary-custom" href="{{ url_for('quick_job_detail', job_id=job.id) }}"><i class="bi bi-eye"></i> View</a>
+{% if can_approve_repair(job) %}
+<form method="post" action="{{ url_for('approve_quick_job', job_id=job.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="next" value="{{ url_for('approvals', tab='repairs') }}"><button class="btn btn-primary-custom" type="submit"><i class="bi bi-check2-circle"></i> Approve</button></form>
+<form method="post" action="{{ url_for('return_quick_job', job_id=job.id) }}" class="approval-return"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="next" value="{{ url_for('approvals', tab='repairs') }}"><input class="form-control" name="note" maxlength="500" required placeholder="What needs fixing?"><button class="btn btn-reject-small" type="submit"><i class="bi bi-arrow-counterclockwise"></i> Return</button></form>
+{% else %}<small class="cell-secondary">You sent this one; another manager must decide.</small>{% endif %}
+</div></td></tr>{% endfor %}</tbody></table></div>
+{% else %}<div class="empty-state"><span class="empty-icon"><i class="bi bi-patch-check"></i></span><h3>Nothing waiting</h3><p>When the technical team sends a finished repair to approval, it appears here.</p></div>{% endif %}</section>
+
+<section class="panel ops-section"><div class="panel-heading"><div><div class="section-kicker">COMPLETED · AUTO LISTED</div><h2>Approved repairs ready to invoice</h2></div></div>
+{% if repair_ready %}<div class="table-responsive"><table class="table portfolio-table align-middle"><thead><tr><th>REPAIR</th><th>CUSTOMER</th><th>APPROVED</th><th class="text-end">CHARGES (LKR)</th><th class="text-end">PAID (LKR)</th><th class="text-end">INVOICE</th></tr></thead><tbody>
+{% for job in repair_ready %}<tr>
+<td class="repair-cell"><a class="quote-ref-link" href="{{ url_for('quick_job_detail', job_id=job.id) }}">{{ job.job_ref }}</a><small>{{ job.item_description }}</small></td>
+<td><strong>{{ job.customer_name }}</strong></td>
+<td>{{ job.approved_at.strftime('%d %b %Y') if job.approved_at else '—' }}<small class="cell-secondary">{{ job.approved_by.full_name if job.approved_by else '' }}</small></td>
+<td class="text-end"><strong>{{ '{:,.2f}'.format(job.charged) }}</strong></td><td class="text-end">{{ '{:,.2f}'.format(job.paid) }}</td>
+<td class="text-end">{% if can_invoice_repairs %}{% if job.charged > 0 %}<form method="post" action="{{ url_for('create_invoice_from_quick_job', job_id=job.id) }}" class="d-inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-primary-custom" type="submit"><i class="bi bi-receipt"></i> Create invoice</button></form>{% else %}<a class="btn btn-secondary-custom" href="{{ url_for('quick_job_detail', job_id=job.id) }}">Add charges first</a>{% endif %}{% else %}<small class="cell-secondary">Needs invoice permission</small>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+{% else %}<div class="empty-state"><span class="empty-icon"><i class="bi bi-receipt"></i></span><h3>No completed repairs waiting</h3><p>Approved repairs appear here automatically so the manager can create the invoice.</p></div>{% endif %}</section>
+
+<section class="panel ops-section"><div class="panel-heading"><div><div class="section-kicker">WORKSHOP</div><h2>Repairs in progress</h2></div></div>
+{% if repair_working %}<div class="table-responsive"><table class="table portfolio-table align-middle"><thead><tr><th>REPAIR</th><th>CUSTOMER</th><th>ITEM</th><th>STATUS</th><th>TECHNICIAN</th><th>RECEIVED</th></tr></thead><tbody>
+{% for job in repair_working %}<tr><td><a class="quote-ref-link" href="{{ url_for('quick_job_detail', job_id=job.id) }}">{{ job.job_ref }}</a></td><td>{{ job.customer_name }}</td><td>{{ job.item_description }}</td><td><span class="quote-status quote-status-{{ job.status|lower|replace(' ', '-') }}">{{ job.status }}</span></td><td>{{ job.technician.full_name if job.technician else 'Unassigned' }}</td><td>{{ job.job_date.strftime('%d %b %Y') }}</td></tr>{% endfor %}</tbody></table></div>
+{% else %}<div class="empty-inline"><strong>No repairs in progress</strong><span>New repairs appear here until the technical team sends them to approval.</span></div>{% endif %}</section>
+
+{% if repair_recent %}<section class="panel ops-section"><div class="panel-heading"><div><div class="section-kicker">RECENT</div><h2>Recently approved repairs</h2></div></div><div class="table-responsive"><table class="table portfolio-table align-middle"><thead><tr><th>REPAIR</th><th>CUSTOMER</th><th>APPROVED BY</th><th>APPROVED ON</th><th>STATUS</th></tr></thead><tbody>{% for job in repair_recent %}<tr><td><a class="quote-ref-link" href="{{ url_for('quick_job_detail', job_id=job.id) }}">{{ job.job_ref }}</a></td><td>{{ job.customer_name }}</td><td>{{ job.approved_by.full_name if job.approved_by else '—' }}</td><td>{{ job.approved_at.strftime('%d %b %Y') }}</td><td><span class="quote-status quote-status-{{ job.status|lower|replace(' ', '-') }}">{{ job.status }}</span>{% if job.invoice %}<small class="cell-secondary">{{ job.invoice.display_ref }}</small>{% endif %}</td></tr>{% endfor %}</tbody></table></div></section>{% endif %}
+{% endif %}
+{% endblock %}

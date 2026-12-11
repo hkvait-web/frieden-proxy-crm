@@ -27,9 +27,8 @@ def test_new_invoice_creation_records_advance_as_a_payment_receipt():
 
 
 def test_payment_homepage_summarises_advance_and_other_receipts_separately():
-    assert 'active_totals_query = query.filter(Payment.is_reversed.is_(False))' in APP_SOURCE
-    assert 'advance_totals = active_totals_query.filter(Payment.payment_type == "Advance")' in APP_SOURCE
-    assert 'regular_totals = active_totals_query.filter(Payment.payment_type != "Advance")' in APP_SOURCE
+    assert 'advance_totals = query.filter(Payment.payment_type == "Advance")' in APP_SOURCE
+    assert 'regular_totals = query.filter(Payment.payment_type != "Advance")' in APP_SOURCE
     assert 'receipt_type = request.args.get("type", "").strip()' in APP_SOURCE
     assert 'query = query.filter(Payment.payment_type == receipt_type)' in APP_SOURCE
     template = Environment(loader=FileSystemLoader(ROOT / "templates")).get_template("payments.html")

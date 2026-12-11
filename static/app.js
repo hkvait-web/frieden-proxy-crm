@@ -7,31 +7,6 @@
   const otherToggle = document.querySelector('[data-other-toggle]');
   const otherWrap = document.getElementById('otherInterestWrap');
   const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const sidebarScrollKey = 'frieden_proxy_sidebar_scroll_top';
-
-  // Full-page navigation rebuilds the sidebar DOM. Persist its scroll position
-  // before following a menu link, then restore it on the destination page.
-  if (sidebar) {
-    try {
-      const savedSidebarTop = sessionStorage.getItem(sidebarScrollKey);
-      if (savedSidebarTop !== null) {
-        sessionStorage.removeItem(sidebarScrollKey);
-        window.requestAnimationFrame(() => {
-          sidebar.scrollTop = Math.max(0, Number(savedSidebarTop) || 0);
-          const activeLink = sidebar.querySelector('.nav-link-custom.active');
-          if (activeLink) {
-            const sidebarRect = sidebar.getBoundingClientRect();
-            const linkRect = activeLink.getBoundingClientRect();
-            if (linkRect.top < sidebarRect.top) {
-              sidebar.scrollTop -= sidebarRect.top - linkRect.top;
-            } else if (linkRect.bottom > sidebarRect.bottom) {
-              sidebar.scrollTop += linkRect.bottom - sidebarRect.bottom;
-            }
-          }
-        });
-      }
-    } catch (_) { /* Sidebar navigation remains usable if storage is unavailable. */ }
-  }
 
   const closeSidebar = () => {
     if (!sidebar) return;
@@ -54,11 +29,7 @@
     });
     if (sidebarBackdrop) sidebarBackdrop.addEventListener('click', closeSidebar);
     sidebar.querySelectorAll('a.nav-link-custom').forEach((link) => {
-      link.addEventListener('click', () => {
-        try { sessionStorage.setItem(sidebarScrollKey, String(sidebar.scrollTop)); }
-        catch (_) { /* Continue navigation even when storage is unavailable. */ }
-        closeSidebar();
-      });
+      link.addEventListener('click', closeSidebar);
     });
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') closeSidebar();
