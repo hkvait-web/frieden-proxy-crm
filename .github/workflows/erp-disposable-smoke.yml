@@ -1,0 +1,28 @@
+name: Disposable ERP startup and attachment recovery
+
+on:
+  push:
+    branches:
+      - codex/erp-disposable-smoke-cbefee1
+
+permissions:
+  contents: read
+
+jobs:
+  disposable-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the smoke-test harness
+        uses: actions/checkout@v4
+        with:
+          path: smoke-harness
+          persist-credentials: false
+      - name: Check out the exact PR revision
+        uses: actions/checkout@v4
+        with:
+          ref: cbefee184170e3e21df1d0bf20f430fa1622ad8b
+          path: pr-source
+          persist-credentials: false
+      - name: Run startup and backup checks on an internal Docker network
+        run: bash smoke-harness/.github/erp-smoke/run.sh pr-source smoke-harness/.github/erp-smoke/http_probe.py
