@@ -1,6 +1,8 @@
 """End-to-end checks for approvals, one-click invoicing, quick jobs, sales,
 purchase orders and the access-control matrix (runs the real Flask app on SQLite)."""
 import importlib
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -215,7 +217,12 @@ def test_existing_database_without_new_column_is_upgraded(crm, tmp_path, monkeyp
     sys.modules.pop("app", None)
     again = importlib.import_module("app")
     with again.app.app_context():
+        assert "denied_permissions" not in {c["name"] for c in inspect(again.db.engine).get_columns("user")}
+    result = again.app.test_cli_runner().invoke(args=["migrate-db"])
+    assert result.exit_code == 0, result.output
+    with again.app.app_context():
         assert "denied_permissions" in {c["name"] for c in inspect(again.db.engine).get_columns("user")}
+        assert again.User.query.filter_by(role="owner").one().email == OWNER[0]
 
 
 def test_accept_and_invoice_in_one_step_from_approved_quotation(crm):
@@ -431,3 +438,33 @@ def test_production_rejects_unsafe_configuration(
     monkeypatch.setenv("COOKIE_SECURE", secure)
     with pytest.raises(RuntimeError, match=expected):
         crm.create_app()
+
+
+def test_logical_restore_cli_refuses_existing_data_and_recovers_to_empty_database(crm, tmp_path):
+    from backup_utils import export_database
+
+    archive = tmp_path / "recovery.zip"
+    with crm.app.app_context():
+        export_database(crm.db.engine, crm.db.metadata, archive)
+
+    command = [sys.executable, str(ROOT / "restore_backup.py"), str(archive),
+               "--restore-into-empty-target"]
+    current = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    assert current.returncode == 5, current.stdout + current.stderr
+    assert "target database contains tables" in current.stderr
+    with crm.app.app_context():
+        assert crm.User.query.filter_by(role="owner").one().email == OWNER[0]
+
+    recovered_url = f"sqlite:///{tmp_path}/recovered.db"
+    restored = subprocess.run(command, env={**os.environ, "DATABASE_URL": recovered_url},
+                              capture_output=True, text=True, timeout=30)
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine(recovered_url)
+    try:
+        with engine.connect() as connection:
+            assert connection.execute(text('SELECT email FROM "user" WHERE role = :role'),
+                                      {"role": "owner"}).scalar_one() == OWNER[0]
+    finally:
+        engine.dispose()
