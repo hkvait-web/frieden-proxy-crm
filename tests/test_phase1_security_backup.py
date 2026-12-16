@@ -1,14 +1,12 @@
 from __future__ import annotations
 
-import json
 import os
+import re
 import subprocess
 import sys
 import zipfile
-from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import (
@@ -17,7 +15,6 @@ from sqlalchemy import (
 )
 
 from backup_utils import export_database, inspect_backup, restore_database
-from operations import month_period_bounds
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,27 +33,6 @@ def _backup_schema(metadata):
         Column("file_bytes", LargeBinary),
     )
     return parent, child
-
-
-def test_monthly_close_bounds_follow_colombo_local_calendar():
-    start, end, start_utc, next_utc = month_period_bounds(2026, 12, "Asia/Colombo")
-    assert start == date(2026, 12, 1)
-    assert end == date(2026, 12, 31)
-    assert start_utc == datetime(2026, 11, 30, 18, 30)
-    assert next_utc == datetime(2026, 12, 31, 18, 30)
-
-
-def test_monthly_close_bounds_handle_leap_february_and_utc():
-    start, end, start_utc, next_utc = month_period_bounds(2024, 2, "UTC")
-    assert (start, end) == (date(2024, 2, 1), date(2024, 2, 29))
-    assert start_utc == datetime(2024, 2, 1, 0, 0)
-    assert next_utc == datetime(2024, 3, 1, 0, 0)
-
-
-@pytest.mark.parametrize("year,month", [(1999, 12), (2201, 1), (2026, 0), (2026, 13), (True, 1), (2026, False)])
-def test_monthly_close_bounds_reject_invalid_periods(year, month):
-    with pytest.raises(ValueError):
-        month_period_bounds(year, month)
 
 
 def test_logical_backup_round_trip_preserves_foreign_keys_decimal_and_documents(tmp_path):
@@ -148,7 +124,7 @@ def test_backup_integrity_check_rejects_tampered_table_payload(tmp_path):
         inspect_backup(tampered_path)
 
 
-def test_restore_cli_requires_destructive_confirmation_and_has_verify_only_mode(tmp_path):
+def test_restore_cli_requires_empty_target_opt_in_and_has_verify_only_mode(tmp_path):
     metadata = MetaData()
     parent, child = _backup_schema(metadata)
     source = create_engine("sqlite://")
@@ -174,61 +150,68 @@ def test_restore_cli_requires_destructive_confirmation_and_has_verify_only_mode(
     assert "Refusing to restore" in refused.stderr
 
 
-def test_phase1_password_only_login_and_security_controls_are_guarded():
-    source = (ROOT / "app.py").read_text(encoding="utf-8")
-    assert 'if is_production and len(secret_key) < 32:' in source
-    assert 'if is_production and not raw_database_url:' in source
-    assert 'if is_production and database_url.startswith("sqlite:"):' in source
-    assert 'return _complete_login(user, next_target=next_target)' in source
-    assert '/login/two-factor' not in source
-    assert 'totp_enabled' not in source.split("class User(UserMixin, db.Model):", 1)[1].split("class LoginAttempt", 1)[0]
-    assert 'email_failures >= 8 or ip_failures >= 30' in source
-    assert '"X-Content-Type-Options"' in source
-    assert '"X-Frame-Options"' in source
-    assert '"Strict-Transport-Security"' in source
+@pytest.mark.parametrize("path", ["/reports", "/clients/export.csv", "/payments"])
+def test_active_financial_views_and_export_enforce_permissions(owner_client, worker_client, path):
+    assert owner_client.get(path).status_code == 200
+    assert worker_client.get(path).status_code == 403
 
 
-def test_financial_controls_and_company_configuration_are_registered():
-    source = (ROOT / "app.py").read_text(encoding="utf-8")
-    assert '@app.route("/settings/company", methods=["GET", "POST"], endpoint="company_settings")' in source
-    assert '@permission_required("finance.audit.view")' in source
-    assert '@permission_required("finance.payment.reverse")' in source
-    assert 'record_financial_audit(current_user, "payment_reversed", "payment"' in source
-    assert 'record_financial_audit(current_user, "payment_recorded", "payment", advance_receipt.id' in source
+def test_worker_cannot_record_an_invoice_payment(worker_client):
+    assert worker_client.post("/invoices/1/payments", data={"amount": "75", "method": "Cash"}).status_code == 403
 
 
-def test_monthly_close_page_and_csv_are_permission_guarded():
-    source = (ROOT / "app.py").read_text(encoding="utf-8")
-    assert '@app.route("/reports/monthly-close")' in source
-    assert '@permission_required("reports.view")' in source
-    assert '@app.route("/reports/monthly-close.csv")' in source
-    assert '@permission_required("reports.export")' in source
+@pytest.mark.parametrize("path", [
+    "/reports/monthly-close",
+    "/reports/monthly-close.csv",
+    "/settings/company",
+])
+def test_retired_reporting_and_configuration_routes_are_unavailable(owner_client, path):
+    assert owner_client.get(path).status_code == 404
 
 
-def test_backup_and_system_monitor_pages_are_platform_owner_only():
-    source = (ROOT / "app.py").read_text(encoding="utf-8")
-    backup_block = source.split('def backup_center():', 1)[0].rsplit('@app.route', 1)[-1]
-    monitor_block = source.split('def system_monitor():', 1)[0].rsplit('@app.route', 1)[-1]
-    assert '@owner_required' in backup_block
-    assert '@owner_required' in monitor_block
-    assert 'CREATE FRIEDEN PROXY BACKUP' in source
-    assert '--confirm-destroy-target' in (ROOT / "restore_backup.py").read_text(encoding="utf-8")
+def test_login_uses_csrf_secure_cookies_and_private_responses(crm, owner_login):
+    crm.app.config.update(WTF_CSRF_ENABLED=True, SESSION_COOKIE_SECURE=True)
+    client = crm.app.test_client()
+    base_url = "https://localhost"
+    page = client.get("/login", base_url=base_url)
+    assert page.status_code == 200
+    assert page.cache_control.no_store and page.cache_control.private
+    assert page.headers["X-Content-Type-Options"] == "nosniff"
+    assert page.headers["X-Frame-Options"] == "DENY"
+    assert page.headers["Strict-Transport-Security"].startswith("max-age=")
+    cookie = page.headers["Set-Cookie"]
+    assert {"Secure", "HttpOnly", "SameSite=Lax"}.issubset(
+        {attribute.strip() for attribute in cookie.split(";")}
+    )
+    token = re.search(r'name="csrf_token" value="([^"]+)"', page.text)
+    assert token is not None
+
+    email, password = owner_login
+    credentials = {"email": email, "password": password}
+    referer = {"Referer": base_url + "/login"}
+    rejected = client.post("/login", base_url=base_url, data=credentials, headers=referer)
+    assert rejected.status_code == 400
+    assert rejected.cache_control.no_store
+    accepted = client.post("/login", base_url=base_url,
+                           data={**credentials, "csrf_token": token.group(1)}, headers=referer)
+    assert accepted.status_code == 302
+    private_page = client.get("/dashboard", base_url=base_url)
+    assert private_page.status_code == 200
+    assert private_page.cache_control.no_store and private_page.cache_control.private
 
 
-def test_system_monitor_template_displays_security_financial_and_document_metrics():
-    template = (ROOT / "templates" / "system_monitor.html").read_text(encoding="utf-8")
-    for token in ("auth_failures_24h", "financial_events_30d", "document_bytes", "uptime_seconds"):
-        assert token in template
+def test_login_throttles_an_account_using_persisted_attempts(crm, owner_login):
+    email, password = owner_login
+    client = crm.app.test_client()
+    for _ in range(8):
+        result = client.post("/login", data={"email": email, "password": "wrong-test-password"},
+                             environ_overrides={"REMOTE_ADDR": "192.0.2.10"})
+        assert result.status_code == 200
 
+    with crm.app.app_context():
+        assert crm.LoginAttempt.query.filter_by(email=email, ip_address="192.0.2.10").count() == 8
 
-def test_backup_center_explains_railway_snapshot_retention_and_offsite_copy():
-    template = (ROOT / "templates" / "backup_center.html").read_text(encoding="utf-8")
-    for token in ("6 days", "about 1 month", "about 3 months", "offsite copy", "separate recovery database"):
-        assert token in template
-
-
-def test_financial_audit_can_filter_quotation_and_advance_payment_events():
-    template = (ROOT / "templates" / "financial_audit.html").read_text(encoding="utf-8")
-    assert "quotation_created" in template
-    assert "quotation_customer_status_changed" in template
-    assert "payment_recorded" in template
+    blocked = crm.app.test_client().post("/login", data={"email": email, "password": password},
+                                         environ_overrides={"REMOTE_ADDR": "192.0.2.11"})
+    assert blocked.status_code == 200
+    assert b"Please try again later" in blocked.data

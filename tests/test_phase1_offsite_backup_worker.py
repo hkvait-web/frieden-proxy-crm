@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
-import os
 import sys
 from pathlib import Path
 
@@ -119,25 +118,3 @@ def test_encrypted_backup_rejects_truncation_and_footer_tampering(tmp_path):
     changed = bytearray(original); changed[-1] ^= 0x80; encrypted.write_bytes(changed)
     with pytest.raises(ValueError, match="footer|authentication"):
         worker.decrypt_file(encrypted, restored, key)
-
-
-def test_snapshot_migration_and_document_pdf_builders_are_wired():
-    source = (ROOT / "app.py").read_text(encoding="utf-8")
-    assert '"company-document-snapshots-v1"' in source
-    assert 'Quotation.query.filter(Quotation.company_snapshot_json.is_(None)).update' in source
-    assert 'Invoice.query.filter(Invoice.company_snapshot_json.is_(None)).update' in source
-    assert 'company_snapshot_json=make_company_document_snapshot()' in source
-    assert 'company_snapshot_json=original.company_snapshot_json or make_company_document_snapshot()' in source
-    assert 'settings = document_company_settings(quotation)' in source
-    assert 'settings = document_company_settings(invoice)' in source
-
-
-def test_production_cookie_and_authentication_cache_controls_are_strict():
-    source = (ROOT / "app.py").read_text(encoding="utf-8")
-    assert 'if is_production and cookie_secure_value != "true":' in source
-    assert 'SESSION_COOKIE_SECURE"] = cookie_secure_value == "true"' in source
-    assert 'private_endpoints = {"login"}' in source
-    assert 'login_mfa_setup' not in source
-    assert 'response.headers["Cache-Control"] = "no-store, private"' in source
-    ip_func = source.split('def _request_ip():', 1)[1].split('\n\ndef record_auth_event', 1)[0]
-    assert "return (request.remote_addr or \"unknown\")[:64]" in ip_func

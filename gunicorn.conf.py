@@ -6,6 +6,8 @@ shell or not, which is what broke the first Railway deploy.
 """
 import os
 
+from release_gate import require_approved_release
+
 
 def _int(name, default):
     try:
@@ -20,3 +22,10 @@ threads = _int("GUNICORN_THREADS", 4)
 timeout = 120
 accesslog = "-"
 errorlog = "-"
+
+
+def on_starting(server):
+    if os.getenv("RAILWAY_ENVIRONMENT_ID"):
+        require_approved_release(os.getenv("RAILWAY_GIT_COMMIT_SHA", ""))
+    elif os.getenv("RENDER"):
+        require_approved_release(os.getenv("RENDER_GIT_COMMIT", ""))

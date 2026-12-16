@@ -1,32 +1,15 @@
 """End-to-end checks for approvals, one-click invoicing, quick jobs, sales,
 purchase orders and the access-control matrix (runs the real Flask app on SQLite)."""
 import importlib
+import os
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-OWNER = ("admin@friedenproxy.com", "ChangeMe-Frieden-2026")
 STAFF_PW = "StaffPassw0rd-long-1"
-
-
-@pytest.fixture()
-def crm(tmp_path, monkeypatch):
-    monkeypatch.setenv("APP_ENV", "development")
-    monkeypatch.setenv("SECRET_KEY", "x" * 40)
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/t.db")
-    monkeypatch.syspath_prepend(str(ROOT))
-    for name in ("app", "permissions", "operations", "relationship_engine", "documents_pdf"):
-        sys.modules.pop(name, None)
-    module = importlib.import_module("app")
-    module.app.config["WTF_CSRF_ENABLED"] = False
-    with module.app.app_context():
-        for u in module.User.query.all():
-            u.must_change_password = False
-        module.db.session.commit()
-    yield module
-    sys.modules.pop("app", None)
 
 
 def signed_in(crm, email, password):
@@ -62,8 +45,8 @@ def make_accepted_quote(crm, owner):
     return quote_id
 
 
-def test_quotation_flow_with_owner_self_approval_and_one_click_invoice(crm):
-    owner = signed_in(crm, *OWNER)
+def test_quotation_flow_with_owner_self_approval_and_one_click_invoice(crm, owner_login):
+    owner = signed_in(crm, *owner_login)
     quote_id = make_accepted_quote(crm, owner)
     # Appears in the Pending approvals tab, and the nav shows it
     page = owner.get("/approvals").get_data(as_text=True)
@@ -73,12 +56,18 @@ def test_quotation_flow_with_owner_self_approval_and_one_click_invoice(crm):
     assert owner.post(f"/quotations/{quote_id}/mark-sent", data={}).status_code == 302
     assert owner.post(f"/quotations/{quote_id}/status", data={"status": "Accepted"}).status_code == 302
     with crm.app.app_context():
-        assert crm.db.session.get(crm.Quotation, quote_id).status == "Accepted"
+        quote = crm.db.session.get(crm.Quotation, quote_id)
+        assert quote.status == "Accepted"
+        original_customer_name = quote.customer_name_snapshot
+        assert original_customer_name == quote.client.company_name
+        quote.client.company_name = "Updated customer directory name"
+        crm.db.session.commit()
     r = owner.post(f"/quotations/{quote_id}/create-invoice")
     assert r.status_code == 302
     with crm.app.app_context():
         invoice = crm.Invoice.query.one()
         assert invoice.status == "Issued"
+        assert invoice.bill_to_name == original_customer_name
         assert float(invoice.subtotal) == 180000.0 and float(invoice.discount_amount) == 5000.0
         assert float(invoice.balance_due) == 175000.0
         invoice_id = invoice.id
@@ -91,7 +80,7 @@ def test_quotation_flow_with_owner_self_approval_and_one_click_invoice(crm):
         assert r.status_code == 200 and r.data.startswith(b"%PDF")
 
 
-def test_non_owner_cannot_approve_own_quotation_but_owner_can_approve_for_them(crm):
+def test_non_owner_cannot_approve_own_quotation_but_owner_can_approve_for_them(crm, owner_login):
     add_user(crm, "management", "mgr@example.com")
     mgr = signed_in(crm, "mgr@example.com", STAFF_PW)
     with crm.app.app_context():
@@ -108,22 +97,22 @@ def test_non_owner_cannot_approve_own_quotation_but_owner_can_approve_for_them(c
     mgr.post(f"/quotations/{qid}/approve")
     with crm.app.app_context():
         assert crm.db.session.get(crm.Quotation, qid).status == "Pending Approval"
-    owner = signed_in(crm, *OWNER)
+    owner = signed_in(crm, *owner_login)
     owner.post(f"/quotations/{qid}/approve")
     with crm.app.app_context():
         assert crm.db.session.get(crm.Quotation, qid).status == "Approved"
 
 
-def test_return_to_draft(crm):
-    owner = signed_in(crm, *OWNER)
+def test_return_to_draft(crm, owner_login):
+    owner = signed_in(crm, *owner_login)
     qid = make_accepted_quote(crm, owner)
     owner.post(f"/quotations/{qid}/return-to-draft", data={"note": "fix prices"})
     with crm.app.app_context():
         assert crm.db.session.get(crm.Quotation, qid).status == "Draft"
 
 
-def test_purchase_order_with_new_supplier_and_new_items(crm):
-    owner = signed_in(crm, *OWNER)
+def test_purchase_order_with_new_supplier_and_new_items(crm, owner_login):
+    owner = signed_in(crm, *owner_login)
     r = owner.post("/purchase-orders", data={
         "supplier_id": "", "new_supplier_name": "Cable House", "currency": "LKR",
         "item_id": ["", ""], "new_item_name": ["CAT6 cable", ""], "new_item_unit": ["m", ""],
@@ -145,8 +134,8 @@ def test_purchase_order_with_new_supplier_and_new_items(crm):
         assert crm.PurchaseOrder.query.count() == 1 and crm.InventoryItem.query.filter_by(name="Plugs").count() == 0
 
 
-def test_quick_job_charges_payments_profit_and_sales(crm):
-    owner = signed_in(crm, *OWNER)
+def test_quick_job_charges_payments_profit_and_sales(crm, owner_login):
+    owner = signed_in(crm, *owner_login)
     r = owner.post("/quick-jobs/new", data={"customer_name": "Nimal", "item_description": "8ch DVR",
                                             "initial_charge_amount": "12000", "initial_charge_description": "Repair",
                                             "advance_amount": "2000", "advance_method": "Cash"})
@@ -169,7 +158,7 @@ def test_quick_job_charges_payments_profit_and_sales(crm):
     assert owner.get("/quick-jobs").status_code == 200
 
 
-def test_access_control_matrix_grants_and_removes(crm):
+def test_access_control_matrix_grants_and_removes(crm, owner_login):
     tech_id = add_user(crm, "technical", "tech@example.com")
     mgr_id = add_user(crm, "management", "mgr@example.com")
     tech = signed_in(crm, "tech@example.com", STAFF_PW)
@@ -178,7 +167,7 @@ def test_access_control_matrix_grants_and_removes(crm):
     assert tech.get("/quick-jobs/new").status_code == 403
     assert tech.get("/approvals").status_code == 403
     assert tech.get("/sales").status_code == 403
-    owner = signed_in(crm, *OWNER)
+    owner = signed_in(crm, *owner_login)
     owner.post("/team/permissions", data={"user_id": tech_id, "permissions": ["quickjobs.view", "quickjobs.manage"]})
     assert tech.get("/quick-jobs").status_code == 200
     # still no profit view or payments
@@ -202,7 +191,7 @@ def test_management_cannot_delegate_owner_only_permissions(crm):
     assert r.status_code == 403
 
 
-def test_existing_database_without_new_column_is_upgraded(crm, tmp_path, monkeypatch):
+def test_existing_database_without_new_column_is_upgraded(crm, tmp_path, monkeypatch, owner_login):
     from sqlalchemy import inspect, text
     with crm.app.app_context():
         with crm.db.engine.begin() as conn:
@@ -211,11 +200,16 @@ def test_existing_database_without_new_column_is_upgraded(crm, tmp_path, monkeyp
     sys.modules.pop("app", None)
     again = importlib.import_module("app")
     with again.app.app_context():
+        assert "denied_permissions" not in {c["name"] for c in inspect(again.db.engine).get_columns("user")}
+    result = again.app.test_cli_runner().invoke(args=["migrate-db"])
+    assert result.exit_code == 0, result.output
+    with again.app.app_context():
         assert "denied_permissions" in {c["name"] for c in inspect(again.db.engine).get_columns("user")}
+        assert again.User.query.filter_by(role="owner").one().email == owner_login[0]
 
 
-def test_accept_and_invoice_in_one_step_from_approved_quotation(crm):
-    owner = signed_in(crm, *OWNER)
+def test_accept_and_invoice_in_one_step_from_approved_quotation(crm, owner_login):
+    owner = signed_in(crm, *owner_login)
     quote_id = make_accepted_quote(crm, owner)
     assert owner.post(f"/quotations/{quote_id}/approve").status_code == 302
     page = owner.get(f"/quotations/{quote_id}").get_data(as_text=True)
@@ -238,8 +232,8 @@ def new_repair(owner, **extra):
     return owner.post("/quick-jobs/new", data=data)
 
 
-def test_quick_job_requires_customer_name_or_company(crm):
-    owner = signed_in(crm, *OWNER)
+def test_quick_job_requires_customer_name_or_company(crm, owner_login):
+    owner = signed_in(crm, *owner_login)
     with crm.app.app_context():
         client = crm.Client(company_name="Hellmann Mas")
         crm.db.session.add(client); crm.db.session.commit(); client_id = client.id
@@ -253,10 +247,10 @@ def test_quick_job_requires_customer_name_or_company(crm):
         assert crm.QuickJob.query.one().customer_name == "Hellmann Mas"
 
 
-def test_repair_goes_from_technician_to_manager_approval_to_invoice(crm):
+def test_repair_goes_from_technician_to_manager_approval_to_invoice(crm, owner_login):
     tech_id = add_user(crm, "technical", "tech@example.com")
     add_user(crm, "management", "mgr@example.com")
-    owner = signed_in(crm, *OWNER)
+    owner = signed_in(crm, *owner_login)
     tech = signed_in(crm, "tech@example.com", STAFF_PW)
     mgr = signed_in(crm, "mgr@example.com", STAFF_PW)
     assert new_repair(owner, technician_id=tech_id).status_code == 302
@@ -315,10 +309,10 @@ def test_repair_goes_from_technician_to_manager_approval_to_invoice(crm):
     assert "4,500.00" in sales and "9,000.00" not in sales
 
 
-def test_technician_can_only_see_own_repairs_and_manager_must_be_a_different_person(crm):
+def test_technician_can_only_see_own_repairs_and_manager_must_be_a_different_person(crm, owner_login):
     tech_id = add_user(crm, "technical", "tech@example.com")
     other_id = add_user(crm, "technical", "other@example.com")
-    owner = signed_in(crm, *OWNER)
+    owner = signed_in(crm, *owner_login)
     new_repair(owner, technician_id=tech_id)
     with crm.app.app_context():
         job_id = crm.QuickJob.query.one().id
@@ -348,11 +342,11 @@ def make_job(crm, owner):
         return crm.Project.query.one().id
 
 
-def test_manager_can_assign_anyone_but_worker_cannot(crm):
+def test_manager_can_assign_anyone_but_worker_cannot(crm, owner_login):
     mgr_id = add_user(crm, "management", "mgr@example.com")
     other_mgr = add_user(crm, "management", "mgr2@example.com")
     worker_id = add_user(crm, "worker", "w@example.com")
-    owner = signed_in(crm, *OWNER)
+    owner = signed_in(crm, *owner_login)
     project_id = make_job(crm, owner)
     mgr = signed_in(crm, "mgr@example.com", STAFF_PW)
     # a manager can make another manager the lead and a manager the worker
@@ -386,3 +380,74 @@ def test_manager_can_save_access_for_a_technician(crm):
     assert r.status_code == 302
     with crm.app.app_context():
         assert "quotations.view" in crm.User.query.get(tech_id).extra_permissions
+
+
+def test_provisioning_refuses_second_owner(crm, owner_login):
+    result = crm.app.test_cli_runner().invoke(
+        args=["provision-owner", "--email", "second@example.test", "--name", "Second Owner"],
+        input=f"{owner_login[1]}\n{owner_login[1]}\n",
+    )
+    assert result.exit_code == 1
+    assert "already exists" in result.output
+    with crm.app.app_context():
+        assert crm.User.query.filter_by(role="owner").count() == 1
+
+
+def test_password_reset_revokes_existing_session(crm, owner_login):
+    staff_id = add_user(crm, "management", "staff-reset@example.test")
+    staff = signed_in(crm, "staff-reset@example.test", STAFF_PW)
+    owner = signed_in(crm, *owner_login)
+
+    assert owner.post(f"/owner/accounts/{staff_id}/reset-password", data={
+        "temporary_password": "New-test-only-passphrase",
+    }).status_code == 302
+    response = staff.get("/dashboard")
+    assert response.status_code == 302
+    assert "/login" in response.headers["Location"]
+
+
+@pytest.mark.parametrize("database_url,signing_key,secure,expected", [
+    ("", "x" * 40, "true", "PostgreSQL DATABASE_URL"),
+    ("sqlite://", "x" * 40, "true", "PostgreSQL DATABASE_URL"),
+    ("postgresql://db.example.test/isolated", "", "true", "SECRET_KEY"),
+    ("postgresql://db.example.test/isolated", "x" * 40, "false", "secure session cookies"),
+])
+def test_production_rejects_unsafe_configuration(
+    crm, monkeypatch, database_url, signing_key, secure, expected,
+):
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setenv("SECRET_KEY", signing_key)
+    monkeypatch.setenv("COOKIE_SECURE", secure)
+    with pytest.raises(RuntimeError, match=expected):
+        crm.create_app()
+
+
+def test_logical_restore_cli_refuses_existing_data_and_recovers_to_empty_database(crm, tmp_path, owner_login):
+    from backup_utils import export_database
+
+    archive = tmp_path / "recovery.zip"
+    with crm.app.app_context():
+        export_database(crm.db.engine, crm.db.metadata, archive)
+
+    command = [sys.executable, str(ROOT / "restore_backup.py"), str(archive),
+               "--restore-into-empty-target"]
+    current = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    assert current.returncode == 5, current.stdout + current.stderr
+    assert "target database contains tables" in current.stderr
+    with crm.app.app_context():
+        assert crm.User.query.filter_by(role="owner").one().email == owner_login[0]
+
+    recovered_url = f"sqlite:///{tmp_path}/recovered.db"
+    restored = subprocess.run(command, env={**os.environ, "DATABASE_URL": recovered_url},
+                              capture_output=True, text=True, timeout=30)
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine(recovered_url)
+    try:
+        with engine.connect() as connection:
+            assert connection.execute(text('SELECT email FROM "user" WHERE role = :role'),
+                                      {"role": "owner"}).scalar_one() == owner_login[0]
+    finally:
+        engine.dispose()

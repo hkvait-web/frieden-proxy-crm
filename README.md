@@ -19,38 +19,65 @@ inventory and purchasing for Frieden Proxy (Pvt) Ltd.
 Platform Owner (everything), Management, Technical Team, Worker. Use
 **Access control** to tune what each person can do.
 
-## Deploy: GitHub then Railway
+## Production configuration
 
-1. Put the contents of this folder at the root of a **private** GitHub repo (`Dockerfile`, `app.py`, `requirements.txt` must be at the top level).
-2. Railway → **New Project → Deploy from GitHub repo** → pick the repo.
-3. In the project, **+ Add → Database → PostgreSQL**.
-4. Open the web service → **Variables** and add just one:
+Configure `APP_ENV` for production, set `DATABASE_URL` to persistent PostgreSQL,
+and set `SECRET_KEY` to an independent, randomly generated signing secret.
+Keep secure cookies enabled and serve the application behind HTTPS.
 
-| Variable | Value |
-|---|---|
-| `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` |
+Confirm repository-triggered deploys are disabled on any existing host before
+merging a release branch. The Railway pre-deploy command refuses a migration
+unless `APP_APPROVED_RELEASE_SHA` matches Railway's full Git commit SHA.
+Gunicorn also refuses unapproved Railway and Render revisions, including when
+a service does not use this repository's deployment configuration. The Render
+Blueprint disables automatic deployments. An authorized operator sets the
+approval variable only for a separately approved rollout.
 
-   (Optional: `SECRET_KEY` = long random text, `APP_TIMEZONE` = `Asia/Colombo`.)
-5. **Settings → Networking → Generate Domain**, then open the address.
-6. Sign in with the first login and change the password when asked:
+For an approved manual release, run database changes once using the
+application image and the approved migration credentials:
 
-   - Email: `admin@friedenproxy.com`
-   - Password: `ChangeMe-Frieden-2026`
+```sh
+flask --app app migrate-db
+```
 
-7. Add team members under **Users & accounts**, then tune them under **Access control**.
+For a new, empty environment, the infrastructure operator provisions the first
+owner from an authorized terminal:
 
-The first login is created automatically only when no administrator exists yet.
-Change its password immediately. Never commit real passwords to GitHub.
+```sh
+flask --app app provision-owner --email owner@example.com --name "Platform Owner"
+```
 
-Updating an existing deployment: replace the repo files and push to `main`.
-New database columns and tables are added automatically at start-up; existing data is kept.
+The command prompts for a password without displaying it. Non-interactive
+provisioning can use `BOOTSTRAP_OWNER_PASSWORD` through a temporary protected
+secret. Remove that secret after use. The command refuses an existing owner or
+an email that belongs to an existing account. Existing Platform Owners whose
+records predate session revocation are blocked from signing in until an
+operator rotates their password:
+
+```sh
+flask --app app rotate-owner-password --email owner@example.com
+```
+
+The operator enters a unique replacement password at the hidden prompt. The
+command rejects the current password and revokes existing sessions. Apply the
+same upgrade and owner-password checks to legacy backups before exposing a
+restored service. Review access if an installation used the published default.
+
+Create staff accounts under **Users & accounts** and review their permissions
+under **Access control**. Verify a backup before restoring it, and use a separate
+empty recovery database for either restore CLI. The web process performs no
+schema migration at startup.
 
 ## Local development
 
-```
+Use an isolated SQLite file or disposable PostgreSQL database.
+
+```sh
 pip install -r requirements.txt
-python app.py            # SQLite, http://localhost:5000
-python -m pytest         # tests
+flask --app app migrate-db
+flask --app app provision-owner --email owner@example.com --name "Local Owner"
+python app.py
+python -m pytest
 ```
 
 ## Repairs: approval and invoicing flow

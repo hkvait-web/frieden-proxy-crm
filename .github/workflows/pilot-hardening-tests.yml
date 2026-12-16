@@ -1,0 +1,49 @@
+name: Pilot hardening tests
+
+on:
+  push:
+    branches:
+      - codex/erp-pilot-hardening
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: pilot_test
+          POSTGRES_PASSWORD: disposable-test-password
+          POSTGRES_DB: frieden_pilot_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U pilot_test -d frieden_pilot_test"
+          --health-interval=5s --health-timeout=5s --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: python -m pip install -r requirements.txt -r backup_worker/requirements.txt pytest
+      - name: Compile Python and check browser JavaScript
+        run: |
+          python -m compileall -q app.py release_gate.py gunicorn.conf.py operations.py permissions.py restore_backup.py backup_worker tests
+          node --check static/app.js
+      - name: Run full repository test suite
+        env:
+          FRIEDEN_TEST_POSTGRES_URL: postgresql+psycopg://pilot_test:disposable-test-password@127.0.0.1:5432/frieden_pilot_test
+        run: python -m pytest -q --tb=short
+      - name: Build application image locally on the runner
+        if: always()
+        run: docker build --tag frieden-pilot-test .
+      - name: Check the built image's Gunicorn configuration
+        run: docker run --rm --network none frieden-pilot-test gunicorn --check-config -c gunicorn.conf.py app:app
