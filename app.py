@@ -33,6 +33,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 from werkzeug.middleware.proxy_fix import ProxyFix
 
+from release_gate import require_approved_release
 from relationship_engine import (assess_relationship, FOLLOW_UP_QUOTATION_STATUSES, relationship_mix_chart)
 from permissions import (OWNER_ONLY_DELEGATION, blocked_for_role, PERMISSION_DEPENDENCIES, ROLE_LABELS, GRANTABLE_BY_MANAGEMENT, PERMISSION_GROUPS, ROLE_PERMISSIONS, extra_permissions_for, denied_permissions_for, has_permission, permissions_for, roles_for_user)
 from operations import calculate_discount, invoice_balance, invoice_total_paid, money, add_calendar_months, next_service_date, stock_balance_after, weighted_average_cost, project_profitability
@@ -1785,6 +1786,18 @@ def create_app():
         migrate_database()
         click.echo("Database migrations complete.")
 
+    @app.cli.command("railway-release-db")
+    def railway_release_db_command():
+        """Run the migration only for a separately approved Railway commit."""
+        try:
+            require_approved_release(os.getenv("RAILWAY_GIT_COMMIT_SHA", ""))
+        except RuntimeError as error:
+            raise click.ClickException(str(error)) from error
+        if not is_production:
+            raise click.ClickException("The Railway release step requires production configuration.")
+        migrate_database()
+        click.echo("Database migrations complete.")
+
     @app.cli.command("provision-owner")
     @click.option("--email", envvar="BOOTSTRAP_OWNER_EMAIL", required=True)
     @click.option("--name", envvar="BOOTSTRAP_OWNER_NAME", required=True)
@@ -1813,6 +1826,27 @@ def create_app():
                 session.flush()
         click.echo("Platform Owner created.")
 
+    @app.cli.command("rotate-owner-password")
+    @click.option("--email", required=True)
+    def rotate_owner_password(email):
+        """Replace an existing Platform Owner's password and revoke all old sessions."""
+        password = click.prompt("New owner password", hide_input=True, confirmation_prompt=True)
+        if len(password) < 16:
+            raise click.ClickException("Choose an owner password of at least 16 characters.")
+        with db.engine.begin() as connection:
+            serialize_database_setup(connection)
+            with Session(bind=connection, join_transaction_mode="rollback_only") as session:
+                owner = (session.query(User).filter_by(email=email.strip().lower(), role="owner", active=True)
+                         .with_for_update().one_or_none())
+                if owner is None:
+                    raise click.ClickException("No active Platform Owner matches that email.")
+                if owner.check_password(password):
+                    raise click.ClickException("Choose a password different from the current password.")
+                owner.set_password(password)
+                owner.must_change_password = False
+                session.flush()
+        click.echo("Platform Owner password rotated.")
+
     @app.context_processor
     def inject_globals():
         return {
@@ -1838,7 +1872,8 @@ def create_app():
     @app.before_request
     def enforce_account_security():
         if current_user.is_authenticated:
-            if session.get("fp_session_generation") != current_user.session_generation:
+            if (session.get("fp_session_generation") != current_user.session_generation
+                    or (current_user.role == "owner" and not current_user.session_generation)):
                 logout_user()
                 session.clear()
                 return login_manager.unauthorized()
@@ -1913,7 +1948,8 @@ def create_app():
                 flash("Unable to sign in. Please try again later or contact the platform owner.", "danger")
             else:
                 user = User.query.filter_by(email=email, active=True).first()
-                if user and user.check_password(password):
+                # Legacy owners have no generation until their password has been rotated.
+                if user and (user.role != "owner" or user.session_generation) and user.check_password(password):
                     session.clear()
                     login_user(user, remember=False, fresh=True)
                     session["fp_session_generation"] = user.session_generation
@@ -4883,10 +4919,14 @@ def create_app():
     @app.post("/quick-jobs/entries/<int:entry_id>/delete")
     @permission_required("quickjobs.view")
     def delete_quick_job_entry(entry_id):
+        job_id = db.session.query(QuickJobEntry.job_id).filter_by(id=entry_id).scalar()
+        if job_id is None:
+            abort(404)
+        # Lock the parent before loading entries or checking its invoice and balances.
+        job = db.get_or_404(QuickJob, job_id, with_for_update=True)
         entry = db.get_or_404(QuickJobEntry, entry_id)
         if not quick_entry_allowed(entry.entry_type):
             abort(403)
-        job = entry.job
         if job.invoice_id and entry.entry_type in {"Charge", "Payment"}:
             flash("This repair has been invoiced, so its charges and payments are locked.", "warning")
             return redirect(url_for("quick_job_detail", job_id=job.id))

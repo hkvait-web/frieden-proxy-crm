@@ -2,11 +2,12 @@
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 import os
-from threading import Barrier
+from threading import Barrier, Event, current_thread
+from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import make_url
 
 
@@ -91,3 +92,129 @@ def test_migrates_and_serializes_invoice_payments(pilot_db):
     with app.app_context():
         assert crm.db.session.get(crm.Invoice, invoice_id).balance_due == Decimal("25")
         assert [p.amount for p in crm.Payment.query.filter_by(invoice_id=invoice_id)] == [Decimal("75")]
+
+
+def test_gated_migration_upgrades_legacy_schema_and_retires_its_owner_password(pilot_db, monkeypatch):
+    crm, app, owner_email, legacy_password = pilot_db
+    with app.app_context():
+        account_id = crm.User.query.filter_by(email=owner_email).one().id
+        customer = crm.Client(company_name="Legacy synthetic customer")
+        crm.db.session.add(customer)
+        crm.db.session.commit()
+        customer_id = customer.id
+        with crm.db.engine.begin() as connection:
+            connection.execute(text('ALTER TABLE "user" DROP COLUMN session_generation'))
+            connection.execute(text("DROP TABLE backup_event"))
+
+    commit = "a" * 40
+    monkeypatch.setenv("RAILWAY_GIT_COMMIT_SHA", commit)
+    monkeypatch.setenv("APP_APPROVED_RELEASE_SHA", "b" * 40)
+    runner = app.test_cli_runner()
+    rejected = runner.invoke(args=["railway-release-db"])
+    assert rejected.exit_code == 1
+    assert "Release blocked" in rejected.output
+    with app.app_context():
+        schema = inspect(crm.db.engine)
+        assert "backup_event" not in schema.get_table_names()
+        assert "session_generation" not in {column["name"] for column in schema.get_columns("user")}
+    client = app.test_client()
+    assert client.get("/healthz", base_url="https://localhost").status_code == 503
+
+    monkeypatch.setenv("APP_APPROVED_RELEASE_SHA", commit)
+    for _ in range(2):
+        migrated = runner.invoke(args=["railway-release-db"])
+        assert migrated.exit_code == 0, migrated.output
+    assert client.get("/healthz", base_url="https://localhost").status_code == 200
+    with app.app_context():
+        assert crm.BackupEvent.query.count() == 0
+        assert crm.db.session.get(crm.Client, customer_id).company_name == "Legacy synthetic customer"
+        account = crm.db.session.get(crm.User, account_id)
+        assert account.session_generation == ""
+        assert account.check_password(legacy_password)
+
+    def sign_in(password):
+        return client.post("/login", base_url="https://localhost",
+                           data={"email": owner_email, "password": password})
+
+    assert sign_in(legacy_password).status_code == 200
+    with client.session_transaction(base_url="https://localhost") as session:
+        assert "_user_id" not in session
+
+    args = ["rotate-owner-password", "--email", owner_email]
+    reused = runner.invoke(args=args, input=f"{legacy_password}\n{legacy_password}\n")
+    assert reused.exit_code == 1
+    assert "different from the current password" in reused.output
+    new_password = "rotated-test-only-owner-password"
+    rotated = runner.invoke(args=args, input=f"{new_password}\n{new_password}\n")
+    assert rotated.exit_code == 0, rotated.output
+    assert sign_in(legacy_password).status_code == 200
+    assert sign_in(new_password).status_code == 302
+    with client.session_transaction(base_url="https://localhost") as session:
+        assert session["_user_id"] == str(account_id)
+
+
+def test_repair_charge_deletion_waits_for_payment_and_rechecks_balance(pilot_db):
+    crm, app, owner_email, password = pilot_db
+    with app.app_context():
+        job = crm.QuickJob(customer_name="Synthetic walk-in", item_description="Synthetic equipment")
+        charge = crm.QuickJobEntry(job=job, entry_type="Charge", description="Repair",
+                                   amount=Decimal("100"))
+        crm.db.session.add(charge)
+        crm.db.session.commit()
+        job_id, charge_id = job.id, charge.id
+        engine = crm.db.engine
+
+    payment_in_flight = Event()
+    deletion_attempted_lock = Event()
+    release_payment = Event()
+    deletion_connection = {}
+
+    def observe_sql(conn, cursor, statement, params, context, executemany):
+        thread = current_thread().name
+        if thread.startswith("payment") and statement.startswith("INSERT INTO quick_job_entry "):
+            payment_in_flight.set()
+            assert release_payment.wait(timeout=20), "Payment test did not release its transaction"
+        if thread.startswith("deletion") and "FROM quick_job " in statement.replace("\n", " ") and "FOR UPDATE" in statement:
+            deletion_connection["pid"] = conn.connection.driver_connection.info.backend_pid
+            deletion_attempted_lock.set()
+
+    def post(path, data=None):
+        with app.test_client() as client:
+            login = client.post("/login", base_url="https://localhost", data={
+                "email": owner_email, "password": password,
+            })
+            assert login.status_code == 302
+            return client.post(path, base_url="https://localhost", data=data)
+
+    event.listen(engine, "before_cursor_execute", observe_sql)
+    try:
+        with (ThreadPoolExecutor(max_workers=1, thread_name_prefix="payment") as pay_pool,
+              ThreadPoolExecutor(max_workers=1, thread_name_prefix="deletion") as delete_pool):
+            payment = pay_pool.submit(post, f"/quick-jobs/{job_id}/entries",
+                                      {"entry_type": "Payment", "amount": "75", "method": "Cash"})
+            try:
+                assert payment_in_flight.wait(timeout=10)
+                deletion = delete_pool.submit(post, f"/quick-jobs/entries/{charge_id}/delete")
+                assert deletion_attempted_lock.wait(timeout=10), "Deletion did not lock the repair"
+                deadline = monotonic() + 5
+                with engine.connect() as connection:
+                    while not connection.execute(
+                        text("SELECT cardinality(pg_blocking_pids(:pid)) > 0"),
+                        {"pid": deletion_connection["pid"]},
+                    ).scalar_one():
+                        assert monotonic() < deadline, "Deletion did not wait for the payment transaction"
+                        sleep(0.02)
+            finally:
+                release_payment.set()
+            assert payment.result(timeout=10).status_code == 302
+            assert deletion.result(timeout=10).status_code == 302
+    finally:
+        event.remove(engine, "before_cursor_execute", observe_sql)
+
+    with app.app_context():
+        job = crm.db.session.get(crm.QuickJob, job_id)
+        assert [(row.entry_type, row.amount) for row in job.entries] == [
+            ("Charge", Decimal("100")),
+            ("Payment", Decimal("75")),
+        ]
+        assert job.balance == Decimal("25")

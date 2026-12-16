@@ -25,8 +25,16 @@ Configure `APP_ENV` for production, set `DATABASE_URL` to persistent PostgreSQL,
 and set `SECRET_KEY` to an independent, randomly generated signing secret.
 Keep secure cookies enabled and serve the application behind HTTPS.
 
-Run database changes once per release using the application image and the
-approved migration credentials:
+Confirm repository-triggered deploys are disabled on any existing host before
+merging a release branch. The Railway pre-deploy command refuses a migration
+unless `APP_APPROVED_RELEASE_SHA` matches Railway's full Git commit SHA.
+Gunicorn also refuses unapproved Railway and Render revisions, including when
+a service does not use this repository's deployment configuration. The Render
+Blueprint disables automatic deployments. An authorized operator sets the
+approval variable only for a separately approved rollout.
+
+For an approved manual release, run database changes once using the
+application image and the approved migration credentials:
 
 ```sh
 flask --app app migrate-db
@@ -42,9 +50,18 @@ flask --app app provision-owner --email owner@example.com --name "Platform Owner
 The command prompts for a password without displaying it. Non-interactive
 provisioning can use `BOOTSTRAP_OWNER_PASSWORD` through a temporary protected
 secret. Remove that secret after use. The command refuses an existing owner or
-an email that belongs to an existing account. For an existing environment,
-the administrator must rotate any previously exposed credential and review
-access before opening the service.
+an email that belongs to an existing account. Existing Platform Owners whose
+records predate session revocation are blocked from signing in until an
+operator rotates their password:
+
+```sh
+flask --app app rotate-owner-password --email owner@example.com
+```
+
+The operator enters a unique replacement password at the hidden prompt. The
+command rejects the current password and revokes existing sessions. Apply the
+same upgrade and owner-password checks to legacy backups before exposing a
+restored service. Review access if an installation used the published default.
 
 Create staff accounts under **Users & accounts** and review their permissions
 under **Access control**. Verify a backup before restoring it, and use a separate
