@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 from functools import wraps
 from types import SimpleNamespace
 
+import click
 from flask import (
     Flask, abort, flash, jsonify, make_response, redirect, render_template, request,
     session, url_for, send_file,
@@ -26,8 +27,8 @@ from flask_login import (
 from flask_sqlalchemy import SQLAlchemy
 from flask_wtf.csrf import CSRFProtect
 from sqlalchemy import and_, or_, func, inspect, text
-from sqlalchemy.orm import load_only
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session, load_only
+from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -76,6 +77,7 @@ class User(UserMixin, db.Model):
     role = db.Column(db.String(24), nullable=False, default="management")
     active = db.Column(db.Boolean, nullable=False, default=True)
     must_change_password = db.Column(db.Boolean, nullable=False, default=False)
+    session_generation = db.Column(db.String(48), nullable=False, default="", server_default="")
     avatar_data = db.Column(db.Text)
     avatar_mimetype = db.Column(db.String(80))
     extra_permissions = db.Column(db.Text, nullable=False, default="[]")
@@ -88,6 +90,7 @@ class User(UserMixin, db.Model):
 
     def set_password(self, password):
         self.password_hash = generate_password_hash(password)
+        self.session_generation = secrets.token_hex(24)
 
     def check_password(self, password):
         return check_password_hash(self.password_hash, password)
@@ -802,6 +805,18 @@ class QuickJobEvent(db.Model):
 QUICK_JOB_STATUSES = ("Received", "In Repair", "Waiting for Parts", "Pending Approval", "Completed", "Delivered", "Cancelled")
 QUICK_JOB_OPEN_STATUSES = ("Received", "In Repair", "Waiting for Parts", "Pending Approval", "Completed")
 QUICK_JOB_WORKING_STATUSES = ("Received", "In Repair", "Waiting for Parts")
+
+
+class BackupEvent(db.Model):
+    """Result written by the separately scheduled PostgreSQL backup worker."""
+    id = db.Column(db.Integer, primary_key=True)
+    actor_user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"))
+    actor_name = db.Column(db.String(120), nullable=False)
+    backup_type = db.Column(db.String(48), nullable=False)
+    filename = db.Column(db.String(180), nullable=False)
+    size_bytes = db.Column(db.BigInteger, nullable=False)
+    outcome = db.Column(db.String(24), nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
 
 
 class AppMigration(db.Model):
@@ -1545,8 +1560,167 @@ def build_job_sheet_pdf(project):
     return buffer.getvalue()
 
 
-DEFAULT_ADMIN_EMAIL = "admin@friedenproxy.com"
-DEFAULT_ADMIN_PASSWORD = "ChangeMe-Frieden-2026"
+def serialize_database_setup(connection):
+    if connection.dialect.name == "postgresql":
+        connection.execute(text("SELECT pg_advisory_xact_lock(1814866176, 1)"))
+    elif connection.dialect.name == "sqlite":
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def migrate_database():
+    with db.engine.begin() as connection:
+        serialize_database_setup(connection)
+        db.metadata.create_all(connection)
+        with Session(bind=connection, join_transaction_mode="rollback_only") as session:
+            # Lightweight forward migration for databases created by the earlier build.
+            user_columns = {column["name"] for column in inspect(connection).get_columns("user")}
+            if "must_change_password" not in user_columns:
+
+                connection.execute(text(
+                    'ALTER TABLE "user" ADD COLUMN must_change_password '
+                    'BOOLEAN NOT NULL DEFAULT FALSE'
+                ))
+            if "extra_permissions" not in user_columns:
+
+                connection.execute(text("ALTER TABLE \"user\" ADD COLUMN extra_permissions TEXT NOT NULL DEFAULT '[]'"))
+            client_columns = {column["name"] for column in inspect(connection).get_columns("client")}
+            if "service_interests" not in client_columns:
+
+                connection.execute(text('ALTER TABLE client ADD COLUMN service_interests TEXT'))
+
+            # Account profile pictures are stored as validated base64 image bytes in
+            # the database so they survive Railway container replacement/redeploys.
+            add_user_columns = {column["name"] for column in inspect(connection).get_columns("user")}
+            if "avatar_data" not in add_user_columns:
+
+                connection.execute(text('ALTER TABLE "user" ADD COLUMN avatar_data TEXT'))
+            if "avatar_mimetype" not in add_user_columns:
+
+                connection.execute(text('ALTER TABLE "user" ADD COLUMN avatar_mimetype VARCHAR(80)'))
+
+            # Add quotation workflow and job-assignment columns to existing PostgreSQL/SQLite data.
+            def add_missing_columns(table_name, definitions):
+                known = {column["name"] for column in inspect(connection).get_columns(table_name)}
+                for column_name, definition in definitions.items():
+                    if column_name not in known:
+
+                        connection.execute(text(f'ALTER TABLE "{table_name}" ADD COLUMN "{column_name}" {definition}'))
+
+            add_missing_columns("quotation", {
+                "subtotal": "NUMERIC(14,2) NOT NULL DEFAULT 0",
+                "discount_total": "NUMERIC(14,2) NOT NULL DEFAULT 0",
+                "sent_at": "TIMESTAMP",
+                "payment_terms": "TEXT",
+                "customer_name_snapshot": "VARCHAR(180)",
+                "customer_contact_snapshot": "VARCHAR(140)",
+                "customer_email_snapshot": "VARCHAR(180)",
+                "customer_phone_snapshot": "VARCHAR(60)",
+                "customer_address_snapshot": "TEXT",
+                "prepared_by_id": "INTEGER",
+                "approved_by_id": "INTEGER",
+                "prepared_by_name": "VARCHAR(120)",
+                "approved_by_name": "VARCHAR(120)",
+                "approved_at": "TIMESTAMP",
+                "sent_to_email": "VARCHAR(180)",
+                "email_subject": "VARCHAR(240)",
+                "email_body": "TEXT",
+                "revision_number": "INTEGER NOT NULL DEFAULT 0",
+                "revision_of_id": "INTEGER",
+            })
+            add_missing_columns("project", {
+                "quotation_id": "INTEGER",
+                "po_number": "VARCHAR(100)",
+                "progress_percent": "INTEGER NOT NULL DEFAULT 0",
+                "job_sheet_no": "VARCHAR(100)",
+                "customer_signoff": "VARCHAR(180)",
+                "job_type": "VARCHAR(120)",
+                "site_location": "TEXT",
+                "priority": "VARCHAR(20) NOT NULL DEFAULT 'Normal'",
+                "assigned_technical_id": "INTEGER",
+                "assigned_worker_id": "INTEGER",
+                "scheduled_date": "DATE",
+                "completion_date": "DATE",
+                "work_scope": "TEXT",
+            })
+            add_missing_columns("user", {
+                "denied_permissions": "TEXT NOT NULL DEFAULT '[]'",
+                "session_generation": "VARCHAR(48) NOT NULL DEFAULT ''",
+            })
+            add_missing_columns("invoice", {
+                "discount_type": "VARCHAR(12) NOT NULL DEFAULT 'fixed'",
+                "discount_value": "NUMERIC(14,2) NOT NULL DEFAULT 0",
+            })
+            add_missing_columns("payment", {
+                "payment_type": "VARCHAR(20) NOT NULL DEFAULT 'Payment'",
+            })
+            add_missing_columns("quick_job", {
+                "work_done": "TEXT",
+                "submitted_at": "TIMESTAMP",
+                "submitted_by_id": "INTEGER",
+                "approved_at": "TIMESTAMP",
+                "approved_by_id": "INTEGER",
+                "invoice_id": "INTEGER",
+            })
+            # The old "Ready" status becomes "Completed" in the new approval workflow (runs once).
+            if session.get(AppMigration, "quick-job-approval-workflow-v1") is None:
+
+                connection.execute(text("UPDATE quick_job SET status = 'Completed' WHERE status = 'Ready'"))
+                session.add(AppMigration(key="quick-job-approval-workflow-v1"))
+
+            # Backfill advances from invoices created before advance receipts were
+            # added to the payment ledger. The migration is idempotent: each invoice
+            # receives at most one legacy Advance receipt, and the invoice's existing
+            # balance_due is never changed (the advance was already deducted there).
+            # Its invoice date is used because older builds did not store a separate
+            # advance-received date, method or bank reference.
+            if session.get(AppMigration, "invoice-advance-receipts-v1") is None:
+                legacy_advance_invoices = session.query(Invoice).filter(
+                    Invoice.advance_payment > 0
+                ).order_by(Invoice.id.asc()).all()
+                for legacy_invoice in legacy_advance_invoices:
+                    existing_advance = session.query(Payment).filter_by(
+                        invoice_id=legacy_invoice.id, payment_type="Advance"
+                    ).first()
+                    if existing_advance:
+                        continue
+                    legacy_date = legacy_invoice.invoice_date or local_today()
+                    advance_receipt = Payment(
+                        invoice_id=legacy_invoice.id,
+                        payment_date=legacy_date,
+                        amount=legacy_invoice.advance_payment,
+                        method="Other",
+                        payment_type="Advance",
+                        reference="Legacy advance payment — original method/reference not stored",
+                        notes=("Automatically imported from the invoice's recorded advance amount. "
+                               "The original payment date and method were not stored in the earlier CRM version; "
+                               "the invoice date is used for historical reporting."),
+                        recorded_by_id=legacy_invoice.created_by_id,
+                        recorded_by_name=legacy_invoice.created_by_name or "System migration",
+                    )
+                    session.add(advance_receipt)
+                    session.flush()
+                    advance_receipt.receipt_ref = f"FP/RCPT/{legacy_date.year}/{advance_receipt.id:05d}"
+                session.add(AppMigration(key="invoice-advance-receipts-v1"))
+
+            # Convert statuses from the legacy CRM exactly once. In that release,
+            # "Approved" meant the customer awarded the work; in this release it means
+            # internal management approval only. Re-running this conversion on every
+            # Railway restart would incorrectly convert new internal approvals to wins.
+            if session.get(AppMigration, "quotation-status-semantics-v2") is None:
+
+                connection.execute(text("UPDATE quotation SET status = 'Sent to Customer' WHERE status = 'Sent'"))
+                connection.execute(text("UPDATE quotation SET status = 'Accepted' WHERE status = 'Approved'"))
+                connection.execute(text("UPDATE quotation SET status = 'Rejected' WHERE status = 'Cancelled'"))
+                connection.execute(text("UPDATE quotation SET prepared_by_id = created_by_id WHERE prepared_by_id IS NULL"))
+                connection.execute(text("UPDATE quotation SET subtotal = amount WHERE subtotal = 0 AND amount IS NOT NULL"))
+                session.add(AppMigration(key="quotation-status-semantics-v2"))
+
+            # Preserve existing non-owner accounts as Management during the role upgrade.
+            # New accounts can then be created explicitly as Management, Technical or Worker.
+            session.query(User).filter(User.role.in_(["user", "staff", "admin"])).update(
+                {User.role: "management"}, synchronize_session=False
+            )
+            session.flush()
 
 
 def create_app():
@@ -1555,16 +1729,24 @@ def create_app():
 
     # Keep deployment configuration provider-neutral. Production deployments must
     # explicitly supply a strong signing key and a persistent database URL.
-    app_env = os.getenv("APP_ENV", "development").strip().lower()
-    is_production = app_env in {"production", "prod"}
+    managed_host = any(os.getenv(key) for key in ("RAILWAY_ENVIRONMENT_ID", "RENDER", "K_SERVICE"))
+    app_env = os.getenv("APP_ENV", "production" if managed_host else "development").strip().lower()
+    if app_env not in {"development", "production", "prod"}:
+        raise RuntimeError("APP_ENV must identify either development or production.")
+    is_production = managed_host or app_env in {"production", "prod"}
+    app.config["PRODUCTION"] = is_production
     secret_key = os.getenv("SECRET_KEY", "").strip()
-    if len(secret_key) < 32:
-        # No SECRET_KEY needed to get started: derive a stable key from the
-        # database URL (which is itself private). Set SECRET_KEY to override.
-        import hashlib
-        secret_key = hashlib.sha256(("frieden-proxy|" + os.getenv("DATABASE_URL", "local")).encode()).hexdigest()
+    raw_database_url = os.getenv("DATABASE_URL", "").strip()
+    secure_cookies = os.getenv("COOKIE_SECURE", str(is_production)).strip().lower() == "true"
+    if is_production:
+        if len(secret_key) < 32:
+            raise RuntimeError("Set an independent SECRET_KEY of at least 32 characters.")
+        if not raw_database_url.startswith(("postgres://", "postgresql://", "postgresql+psycopg://")):
+            raise RuntimeError("Production requires a PostgreSQL DATABASE_URL.")
+        if not secure_cookies:
+            raise RuntimeError("Production requires secure session cookies.")
 
-    app.config["SECRET_KEY"] = secret_key
+    app.config["SECRET_KEY"] = secret_key or secrets.token_hex(32)
     app.config["DEBUG"] = (not is_production and os.getenv("FLASK_DEBUG") == "1")
     # Login is a browser-session cookie (not a persistent remember-me cookie).
     # The browser drops it when the browser session ends; a tab-bound marker below
@@ -1575,10 +1757,7 @@ def create_app():
     app.config["WTF_CSRF_TIME_LIMIT"] = 3600
     app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
 
-    raw_database_url = os.getenv("DATABASE_URL", "").strip()
     database_url = raw_database_url or "sqlite:///client_manager.db"
-    if database_url.startswith("sqlite:"):
-        app.logger.warning("DATABASE_URL is not set: using temporary SQLite. Data is lost on every redeploy. Set DATABASE_URL to PostgreSQL.")
     if database_url.startswith("postgres://"):
         database_url = database_url.replace("postgres://", "postgresql+psycopg://", 1)
     elif database_url.startswith("postgresql://") and "+psycopg" not in database_url:
@@ -1590,8 +1769,7 @@ def create_app():
     app.config["REMEMBER_COOKIE_HTTPONLY"] = True
     app.config["SESSION_COOKIE_HTTPONLY"] = True
     app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-    cookie_secure_default = "true" if is_production else "false"
-    app.config["SESSION_COOKIE_SECURE"] = os.getenv("COOKIE_SECURE", cookie_secure_default).lower() == "true"
+    app.config["SESSION_COOKIE_SECURE"] = secure_cookies
 
     db.init_app(app)
     login_manager.init_app(app)
@@ -1601,186 +1779,39 @@ def create_app():
     login_manager.session_protection = "strong"
     csrf.init_app(app)
 
-    with app.app_context():
-        # Managed databases can take a few seconds to become reachable after the
-        # app container starts. Retry the initial connection instead of failing
-        # the deployment immediately.
-        retries = max(1, min(int(os.getenv("DB_STARTUP_RETRIES", "12")), 60))
-        for attempt in range(1, retries + 1):
-            try:
-                db.create_all()
-                break
-            except OperationalError:
-                db.session.remove()
-                db.engine.dispose()
-                if attempt == retries:
-                    raise
-                app.logger.warning("Database is not ready yet (attempt %s/%s); retrying in 5 seconds.", attempt, retries)
-                time.sleep(5)
+    @app.cli.command("migrate-db")
+    def migrate_db_command():
+        """Apply the database schema and legacy data upgrades."""
+        migrate_database()
+        click.echo("Database migrations complete.")
 
-        # Lightweight forward migration for databases created by the earlier build.
-        user_columns = {column["name"] for column in inspect(db.engine).get_columns("user")}
-        if "must_change_password" not in user_columns:
-            with db.engine.begin() as connection:
-                connection.execute(text(
-                    'ALTER TABLE "user" ADD COLUMN must_change_password '
-                    'BOOLEAN NOT NULL DEFAULT FALSE'
-                ))
-        if "extra_permissions" not in user_columns:
-            with db.engine.begin() as connection:
-                connection.execute(text("ALTER TABLE \"user\" ADD COLUMN extra_permissions TEXT NOT NULL DEFAULT '[]'"))
-        client_columns = {column["name"] for column in inspect(db.engine).get_columns("client")}
-        if "service_interests" not in client_columns:
-            with db.engine.begin() as connection:
-                connection.execute(text('ALTER TABLE client ADD COLUMN service_interests TEXT'))
-
-        # Account profile pictures are stored as validated base64 image bytes in
-        # the database so they survive Railway container replacement/redeploys.
-        add_user_columns = {column["name"] for column in inspect(db.engine).get_columns("user")}
-        if "avatar_data" not in add_user_columns:
-            with db.engine.begin() as connection:
-                connection.execute(text('ALTER TABLE "user" ADD COLUMN avatar_data TEXT'))
-        if "avatar_mimetype" not in add_user_columns:
-            with db.engine.begin() as connection:
-                connection.execute(text('ALTER TABLE "user" ADD COLUMN avatar_mimetype VARCHAR(80)'))
-
-        # Add quotation workflow and job-assignment columns to existing PostgreSQL/SQLite data.
-        def add_missing_columns(table_name, definitions):
-            known = {column["name"] for column in inspect(db.engine).get_columns(table_name)}
-            for column_name, definition in definitions.items():
-                if column_name not in known:
-                    with db.engine.begin() as connection:
-                        connection.execute(text(f'ALTER TABLE "{table_name}" ADD COLUMN "{column_name}" {definition}'))
-
-        add_missing_columns("quotation", {
-            "subtotal": "NUMERIC(14,2) NOT NULL DEFAULT 0",
-            "discount_total": "NUMERIC(14,2) NOT NULL DEFAULT 0",
-            "sent_at": "TIMESTAMP",
-            "payment_terms": "TEXT",
-            "customer_name_snapshot": "VARCHAR(180)",
-            "customer_contact_snapshot": "VARCHAR(140)",
-            "customer_email_snapshot": "VARCHAR(180)",
-            "customer_phone_snapshot": "VARCHAR(60)",
-            "customer_address_snapshot": "TEXT",
-            "prepared_by_id": "INTEGER",
-            "approved_by_id": "INTEGER",
-            "prepared_by_name": "VARCHAR(120)",
-            "approved_by_name": "VARCHAR(120)",
-            "approved_at": "TIMESTAMP",
-            "sent_to_email": "VARCHAR(180)",
-            "email_subject": "VARCHAR(240)",
-            "email_body": "TEXT",
-            "revision_number": "INTEGER NOT NULL DEFAULT 0",
-            "revision_of_id": "INTEGER",
-        })
-        add_missing_columns("project", {
-            "quotation_id": "INTEGER",
-            "po_number": "VARCHAR(100)",
-            "progress_percent": "INTEGER NOT NULL DEFAULT 0",
-            "job_sheet_no": "VARCHAR(100)",
-            "customer_signoff": "VARCHAR(180)",
-            "job_type": "VARCHAR(120)",
-            "site_location": "TEXT",
-            "priority": "VARCHAR(20) NOT NULL DEFAULT 'Normal'",
-            "assigned_technical_id": "INTEGER",
-            "assigned_worker_id": "INTEGER",
-            "scheduled_date": "DATE",
-            "completion_date": "DATE",
-            "work_scope": "TEXT",
-        })
-        add_missing_columns("user", {
-            "denied_permissions": "TEXT NOT NULL DEFAULT '[]'",
-        })
-        add_missing_columns("invoice", {
-            "discount_type": "VARCHAR(12) NOT NULL DEFAULT 'fixed'",
-            "discount_value": "NUMERIC(14,2) NOT NULL DEFAULT 0",
-        })
-        add_missing_columns("payment", {
-            "payment_type": "VARCHAR(20) NOT NULL DEFAULT 'Payment'",
-        })
-        add_missing_columns("quick_job", {
-            "work_done": "TEXT",
-            "submitted_at": "TIMESTAMP",
-            "submitted_by_id": "INTEGER",
-            "approved_at": "TIMESTAMP",
-            "approved_by_id": "INTEGER",
-            "invoice_id": "INTEGER",
-        })
-        # The old "Ready" status becomes "Completed" in the new approval workflow (runs once).
-        if db.session.get(AppMigration, "quick-job-approval-workflow-v1") is None:
-            with db.engine.begin() as connection:
-                connection.execute(text("UPDATE quick_job SET status = 'Completed' WHERE status = 'Ready'"))
-            db.session.add(AppMigration(key="quick-job-approval-workflow-v1"))
-            db.session.commit()
-
-        # Backfill advances from invoices created before advance receipts were
-        # added to the payment ledger. The migration is idempotent: each invoice
-        # receives at most one legacy Advance receipt, and the invoice's existing
-        # balance_due is never changed (the advance was already deducted there).
-        # Its invoice date is used because older builds did not store a separate
-        # advance-received date, method or bank reference.
-        if db.session.get(AppMigration, "invoice-advance-receipts-v1") is None:
-            legacy_advance_invoices = Invoice.query.filter(
-                Invoice.advance_payment > 0
-            ).order_by(Invoice.id.asc()).all()
-            for legacy_invoice in legacy_advance_invoices:
-                existing_advance = Payment.query.filter_by(
-                    invoice_id=legacy_invoice.id, payment_type="Advance"
-                ).first()
-                if existing_advance:
-                    continue
-                legacy_date = legacy_invoice.invoice_date or local_today()
-                advance_receipt = Payment(
-                    invoice_id=legacy_invoice.id,
-                    payment_date=legacy_date,
-                    amount=legacy_invoice.advance_payment,
-                    method="Other",
-                    payment_type="Advance",
-                    reference="Legacy advance payment — original method/reference not stored",
-                    notes=("Automatically imported from the invoice's recorded advance amount. "
-                           "The original payment date and method were not stored in the earlier CRM version; "
-                           "the invoice date is used for historical reporting."),
-                    recorded_by_id=legacy_invoice.created_by_id,
-                    recorded_by_name=legacy_invoice.created_by_name or "System migration",
-                )
-                db.session.add(advance_receipt)
-                db.session.flush()
-                advance_receipt.receipt_ref = f"FP/RCPT/{legacy_date.year}/{advance_receipt.id:05d}"
-            db.session.add(AppMigration(key="invoice-advance-receipts-v1"))
-            db.session.commit()
-
-        # Convert statuses from the legacy CRM exactly once. In that release,
-        # "Approved" meant the customer awarded the work; in this release it means
-        # internal management approval only. Re-running this conversion on every
-        # Railway restart would incorrectly convert new internal approvals to wins.
-        if db.session.get(AppMigration, "quotation-status-semantics-v2") is None:
-            with db.engine.begin() as connection:
-                connection.execute(text("UPDATE quotation SET status = 'Sent to Customer' WHERE status = 'Sent'"))
-                connection.execute(text("UPDATE quotation SET status = 'Accepted' WHERE status = 'Approved'"))
-                connection.execute(text("UPDATE quotation SET status = 'Rejected' WHERE status = 'Cancelled'"))
-                connection.execute(text("UPDATE quotation SET prepared_by_id = created_by_id WHERE prepared_by_id IS NULL"))
-                connection.execute(text("UPDATE quotation SET subtotal = amount WHERE subtotal = 0 AND amount IS NOT NULL"))
-            db.session.add(AppMigration(key="quotation-status-semantics-v2"))
-            db.session.commit()
-
-        # Simple first login: if no administrator exists yet, create one.
-        # The password must be changed at the first sign-in.
-        if User.query.filter_by(role="owner").first() is None:
-            admin = User.query.filter_by(email=DEFAULT_ADMIN_EMAIL).first() or User(
-                full_name="Frieden Proxy Admin", email=DEFAULT_ADMIN_EMAIL)
-            admin.role = "owner"
-            admin.active = True
-            admin.must_change_password = True
-            admin.set_password(DEFAULT_ADMIN_PASSWORD)
-            db.session.add(admin)
-            db.session.flush()
-
-        # Preserve existing non-owner accounts as Management during the role upgrade.
-        # New accounts can then be created explicitly as Management, Technical or Worker.
-        User.query.filter(User.role.in_(["user", "staff", "admin"])).update(
-            {User.role: "management"}, synchronize_session=False
+    @app.cli.command("provision-owner")
+    @click.option("--email", envvar="BOOTSTRAP_OWNER_EMAIL", required=True)
+    @click.option("--name", envvar="BOOTSTRAP_OWNER_NAME", required=True)
+    def provision_owner(email, name):
+        """Create the first Platform Owner through an operator-only command."""
+        email = email.strip().lower()
+        name = name.strip()
+        if not valid_email_address(email) or len(email) > 180 or not name or len(name) > 120:
+            raise click.ClickException("Supply a valid owner email and name.")
+        password = os.getenv("BOOTSTRAP_OWNER_PASSWORD") or click.prompt(
+            "Owner password", hide_input=True, confirmation_prompt=True
         )
-        db.session.commit()
+        if len(password) < 16:
+            raise click.ClickException("Choose an owner password of at least 16 characters.")
+
+        with db.engine.begin() as connection:
+            serialize_database_setup(connection)
+            with Session(bind=connection, join_transaction_mode="rollback_only") as session:
+                if session.query(User.id).filter_by(role="owner").first() is not None:
+                    raise click.ClickException("A Platform Owner already exists.")
+                if session.query(User.id).filter_by(email=email).first() is not None:
+                    raise click.ClickException("That email already belongs to an account.")
+                owner = User(full_name=name, email=email, role="owner", active=True)
+                owner.set_password(password)
+                session.add(owner)
+                session.flush()
+        click.echo("Platform Owner created.")
 
     @app.context_processor
     def inject_globals():
@@ -1807,6 +1838,10 @@ def create_app():
     @app.before_request
     def enforce_account_security():
         if current_user.is_authenticated:
+            if session.get("fp_session_generation") != current_user.session_generation:
+                logout_user()
+                session.clear()
+                return login_manager.unauthorized()
             now = int(time.time())
             last_activity = session.get("fp_last_activity")
             # Eight-hour server-side maximum idle period, even though the browser
@@ -1844,6 +1879,11 @@ def create_app():
 
     @app.route("/healthz")
     def healthz():
+        try:
+            db.session.query(User.session_generation).limit(1).all()
+        except SQLAlchemyError:
+            db.session.rollback()
+            return {"status": "unavailable"}, 503
         return {"status": "ok"}, 200
 
     @app.route("/")
@@ -1876,6 +1916,7 @@ def create_app():
                 if user and user.check_password(password):
                     session.clear()
                     login_user(user, remember=False, fresh=True)
+                    session["fp_session_generation"] = user.session_generation
                     # Flask's default is a browser-session cookie. Keep it that way;
                     # do not persist authentication after the browser is closed.
                     session.permanent = False
@@ -1916,6 +1957,7 @@ def create_app():
                 current_user.set_password(new_password)
                 current_user.must_change_password = False
                 db.session.commit()
+                session["fp_session_generation"] = current_user.session_generation
                 flash("Password updated successfully.", "success")
                 return redirect(url_for("dashboard"))
         return render_template("change_password.html")
@@ -2833,7 +2875,7 @@ def create_app():
     @app.post("/invoices/<int:invoice_id>/status")
     @permission_required("invoices.update_status")
     def update_invoice_status(invoice_id):
-        invoice = db.get_or_404(Invoice, invoice_id)
+        invoice = db.get_or_404(Invoice, invoice_id, with_for_update=True)
         new_status = request.form.get("status", "").strip()
         allowed = {"Draft": {"Issued", "Cancelled"}, "Issued": {"Cancelled"}, "Partially Paid": {"Cancelled"}}
         if new_status not in allowed.get(invoice.status, set()):
@@ -2850,7 +2892,7 @@ def create_app():
     @app.post("/invoices/<int:invoice_id>/payments")
     @permission_required("payments.record")
     def record_invoice_payment(invoice_id):
-        invoice = db.get_or_404(Invoice, invoice_id)
+        invoice = db.get_or_404(Invoice, invoice_id, with_for_update=True)
         if invoice.status not in {"Issued", "Partially Paid"}:
             flash("Payments can only be recorded against an issued invoice.", "warning")
             return redirect(url_for("invoice_detail", invoice_id=invoice.id))
@@ -3657,6 +3699,7 @@ def create_app():
         if user.role == "owner":
             abort(403)
         user.active = not user.active
+        user.session_generation = secrets.token_hex(24)
         db.session.commit()
         flash(f"{user.full_name}'s account has been {'activated' if user.active else 'deactivated' }.", "success")
         return redirect(url_for("accounts"))
@@ -3818,7 +3861,8 @@ def create_app():
             if action == "movement":
                 if not has_permission(current_user, "inventory.issue"):
                     abort(403)
-                item = db.get_or_404(InventoryItem, request.form.get("item_id", type=int))
+                item = db.get_or_404(InventoryItem, request.form.get("item_id", type=int),
+                                     with_for_update=True)
                 movement_type = request.form.get("movement_type", "").strip()
                 allowed_types = {"Receipt", "Issue", "Return", "Adjustment In", "Adjustment Out"}
                 if movement_type not in allowed_types:
@@ -3903,12 +3947,16 @@ def create_app():
     @app.post("/purchase-orders/<int:order_id>/receive")
     @permission_required("inventory.purchase")
     def receive_purchase_order(order_id):
-        order = db.get_or_404(PurchaseOrder, order_id)
+        order = db.get_or_404(PurchaseOrder, order_id, with_for_update=True)
         if order.status in {"Received", "Cancelled"}:
             flash("This purchase order cannot receive additional stock.", "warning")
             return redirect(url_for("purchase_orders"))
         try:
             received_on = parse_date_checked(request.form.get("received_date"), "received date") or local_today()
+            item_ids = {line.item_id for line in order.items}
+            locked_items = (InventoryItem.query.filter(InventoryItem.id.in_(item_ids))
+                            .order_by(InventoryItem.id).with_for_update().all())
+            items = {item.id: item for item in locked_items}
             for line in order.items:
                 quantity_raw = request.form.get(f"received_{line.id}", "0")
                 quantity = parse_quantity(quantity_raw, f"received quantity for {line.item.name}", allow_zero=True)
@@ -3916,7 +3964,7 @@ def create_app():
                     continue
                 if quantity > line.remaining_qty:
                     raise ValueError(f"Received quantity exceeds the outstanding quantity for {line.item.name}.")
-                item = line.item
+                item = items[line.item_id]
                 current_qty = Decimal(str(item.stock_qty or 0))
                 item.average_unit_cost = weighted_average_cost(current_qty, item.average_unit_cost, quantity, line.unit_cost)
                 item.stock_qty = stock_balance_after(current_qty, quantity, "Receipt")
@@ -4736,7 +4784,7 @@ def create_app():
     @permission_required("invoices.create")
     def create_invoice_from_quick_job(job_id):
         """Turn a manager-approved (Completed) repair into an issued invoice."""
-        job = db.get_or_404(QuickJob, job_id)
+        job = db.get_or_404(QuickJob, job_id, with_for_update=True)
         if quick_scope() != "all":
             abort(403)
         if job.invoice_id and job.invoice and job.invoice.status != "Cancelled":
@@ -4795,7 +4843,7 @@ def create_app():
     @app.post("/quick-jobs/<int:job_id>/entries")
     @permission_required("quickjobs.view")
     def add_quick_job_entry(job_id):
-        job = db.get_or_404(QuickJob, job_id)
+        job = db.get_or_404(QuickJob, job_id, with_for_update=True)
         entry_type = request.form.get("entry_type", "").strip()
         if entry_type not in {"Charge", "Cost", "Payment"}:
             abort(400)
@@ -5145,4 +5193,7 @@ def create_app():
 app = create_app()
 
 if __name__ == "__main__":
+    if not app.config["PRODUCTION"]:
+        with app.app_context():
+            migrate_database()
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", 5000)), debug=app.config["DEBUG"])

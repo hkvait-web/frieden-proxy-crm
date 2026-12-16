@@ -1,12 +1,12 @@
 # FRIEDEN PROXY – encrypted scheduled PostgreSQL backup worker
 
-This is a separate, short-lived Railway Cron service. It does **not** run inside the Flask web service. It uses `pg_dump`, encrypts the dump in authenticated AES-256-GCM chunks, uploads it to a private S3-compatible Railway Bucket, downloads/verifies the uploaded object checksum, writes a manifest, applies retention, records a successful run in the CRM Backup Centre and exits.
+This is a separate, short-lived Railway Cron service. It does **not** run inside the Flask web service. It uses `pg_dump`, encrypts the dump in authenticated AES-256-GCM chunks, uploads it to a private S3-compatible Railway Bucket, downloads/verifies the uploaded object checksum, writes a manifest, applies retention, records a successful run in the ERP backup event table and exits.
 
 ## Before deploying
 
 1. Create a **private Railway Bucket** in the same Railway project (preferably the same region as the database). Keep this bucket dedicated to FRIEDEN PROXY database backups.
 2. Check the database major version with `SHOW server_version;` using a SQL client connected to the Railway PostgreSQL service.
-3. If it is not PostgreSQL 17, edit the first line in `Dockerfile` from `ARG POSTGRES_MAJOR=17` to the actual server major. The worker checks that `pg_dump` and server major versions match and fails safely if they do not.
+3. If it is not PostgreSQL 18, edit the first line in `Dockerfile` from `ARG POSTGRES_MAJOR=18` to the actual server major. The worker checks that `pg_dump` and server major versions match and fails safely if they do not.
 4. Generate a long-term encryption key locally:
 
    ```bash
@@ -43,7 +43,7 @@ The existing Railway service may be named something other than `Postgres` or `Bu
    ```
 
    Railway schedules Cron Jobs in UTC. This is 02:00 Asia/Colombo on the following local date. Railway requires each Cron execution to finish and exit; if an earlier run is still active at the next scheduled time, the next run is skipped. The worker exits after success or failure.
-5. Deploy the worker and use Railway's **Run Now** / cron run control for the first manual test. Confirm a successful run in its logs, inspect the private bucket for the `.dump.fpb`, `.sha256`, and `.json` objects, and confirm the event appears in the CRM Owner → Backup & Restore page.
+5. Deploy the worker and use Railway's **Run Now** / cron run control for the first manual test. Confirm a successful run in its logs, inspect the private bucket for the `.dump.fpb`, `.sha256`, and `.json` objects, and confirm the `backup_event` table records the outcome after applying the application migrations.
 
 ## Restore an off-site backup
 

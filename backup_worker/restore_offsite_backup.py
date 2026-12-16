@@ -68,14 +68,14 @@ def main():
             m = re.search(r"\b(\d+)\.", client_major_out.stdout + client_major_out.stderr)
             if not m or int(m.group(1)) != server_major:
                 print("pg_restore major version must match the recovery database major version.", file=sys.stderr); return 6
-            command = [os.getenv("PG_RESTORE_BIN", "pg_restore"), "--no-owner", "--no-acl", "--exit-on-error",
+            command = [os.getenv("PG_RESTORE_BIN", "pg_restore"), "--no-owner", "--no-acl", "--single-transaction", "--exit-on-error",
                        "--host", parts["host"], "--port", parts["port"], "--username", parts["username"],
                        "--dbname", parts["database"], str(dump)]
-            subprocess.run(command, env=env, check=True, timeout=60 * 60)
+            subprocess.run(command, env=env, check=True, capture_output=True, timeout=60 * 60)
             print("Restore completed. Verify clients, accounts, quotations, invoices, payments, files and permissions before switching traffic.")
             return 0
     except Exception as exc:
-        print(f"Restore operation failed: {str(exc)[:500]}", file=sys.stderr); return 7
+        print(f"Restore operation failed ({type(exc).__name__}).", file=sys.stderr); return 7
 
 
 if __name__ == "__main__":

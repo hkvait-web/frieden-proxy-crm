@@ -17,12 +17,7 @@ services:
         value: "true"
       - key: APP_TIMEZONE
         value: Asia/Colombo
-      - key: OWNER_EMAIL
-        sync: false
-      - key: OWNER_PASSWORD
-        sync: false
-      - key: OWNER_NAME
-        value: Frieden Proxy Platform Owner
+
 
 databases:
   - name: frieden-proxy-client-db

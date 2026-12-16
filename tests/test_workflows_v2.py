@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-OWNER = ("admin@friedenproxy.com", "ChangeMe-Frieden-2026")
+OWNER = ("owner@example.test", "Test-only-owner-passphrase")
 STAFF_PW = "StaffPassw0rd-long-1"
 
 
@@ -21,10 +21,14 @@ def crm(tmp_path, monkeypatch):
         sys.modules.pop(name, None)
     module = importlib.import_module("app")
     module.app.config["WTF_CSRF_ENABLED"] = False
-    with module.app.app_context():
-        for u in module.User.query.all():
-            u.must_change_password = False
-        module.db.session.commit()
+    runner = module.app.test_cli_runner()
+    migration = runner.invoke(args=["migrate-db"])
+    assert migration.exit_code == 0, migration.output
+    result = runner.invoke(
+        args=["provision-owner", "--email", OWNER[0], "--name", "Pilot Test Owner"],
+        input=f"{OWNER[1]}\n{OWNER[1]}\n",
+    )
+    assert result.exit_code == 0, result.output
     yield module
     sys.modules.pop("app", None)
 
@@ -386,3 +390,44 @@ def test_manager_can_save_access_for_a_technician(crm):
     assert r.status_code == 302
     with crm.app.app_context():
         assert "quotations.view" in crm.User.query.get(tech_id).extra_permissions
+
+
+def test_provisioning_refuses_second_owner(crm):
+    result = crm.app.test_cli_runner().invoke(
+        args=["provision-owner", "--email", "second@example.test", "--name", "Second Owner"],
+        input=f"{OWNER[1]}\n{OWNER[1]}\n",
+    )
+    assert result.exit_code == 1
+    assert "already exists" in result.output
+    with crm.app.app_context():
+        assert crm.User.query.filter_by(role="owner").count() == 1
+
+
+def test_password_reset_revokes_existing_session(crm):
+    staff_id = add_user(crm, "management", "staff-reset@example.test")
+    staff = signed_in(crm, "staff-reset@example.test", STAFF_PW)
+    owner = signed_in(crm, *OWNER)
+
+    assert owner.post(f"/owner/accounts/{staff_id}/reset-password", data={
+        "temporary_password": "New-test-only-passphrase",
+    }).status_code == 302
+    response = staff.get("/dashboard")
+    assert response.status_code == 302
+    assert "/login" in response.headers["Location"]
+
+
+@pytest.mark.parametrize("database_url,signing_key,secure,expected", [
+    ("", "x" * 40, "true", "PostgreSQL DATABASE_URL"),
+    ("sqlite://", "x" * 40, "true", "PostgreSQL DATABASE_URL"),
+    ("postgresql://db.example.test/isolated", "", "true", "SECRET_KEY"),
+    ("postgresql://db.example.test/isolated", "x" * 40, "false", "secure session cookies"),
+])
+def test_production_rejects_unsafe_configuration(
+    crm, monkeypatch, database_url, signing_key, secure, expected,
+):
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setenv("SECRET_KEY", signing_key)
+    monkeypatch.setenv("COOKIE_SECURE", secure)
+    with pytest.raises(RuntimeError, match=expected):
+        crm.create_app()
