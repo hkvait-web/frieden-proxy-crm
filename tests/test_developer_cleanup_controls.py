@@ -46,7 +46,10 @@ def test_owner_can_open_accounts_but_cannot_change_own_role_or_remove_account(
 
 def test_owner_navigation_only_exposes_current_account_tools(owner_client, worker_client):
     owner = owner_client.get("/dashboard")
-    worker = worker_client.get("/dashboard")
+    worker_dashboard = worker_client.get("/dashboard")
+    assert worker_dashboard.status_code == 302
+    assert worker_dashboard.location == "/jobs"
+    worker = worker_client.get("/jobs")
     assert owner.status_code == 200
     assert worker.status_code == 200
     assert b'href="/owner/accounts"' in owner.data
