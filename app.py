@@ -1872,7 +1872,7 @@ def create_app():
         response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
         if app.config["SESSION_COOKIE_SECURE"]:
             response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
-        if current_user.is_authenticated:
+        if request.endpoint == "login" or current_user.is_authenticated:
             response.headers["Cache-Control"] = "no-store, private"
             response.headers["Pragma"] = "no-cache"
         return response

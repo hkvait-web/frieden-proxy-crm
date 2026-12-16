@@ -38,28 +38,10 @@ jobs:
         run: |
           python -m compileall -q app.py operations.py permissions.py restore_backup.py backup_worker tests
           node --check static/app.js
-      - name: Run hardening and workflow regression tests
-        env:
-          FRIEDEN_TEST_POSTGRES_URL: postgresql+psycopg://pilot_test:disposable-test-password@127.0.0.1:5432/frieden_pilot_test
-        run: python -m pytest -q --tb=short tests/test_workflows_v2.py tests/test_pilot_postgres.py
       - name: Run full repository test suite
-        if: always()
-        continue-on-error: true
         env:
           FRIEDEN_TEST_POSTGRES_URL: postgresql+psycopg://pilot_test:disposable-test-password@127.0.0.1:5432/frieden_pilot_test
-        run: python -m pytest -q --tb=short --continue-on-collection-errors
+        run: python -m pytest -q --tb=short
       - name: Build application image locally on the runner
         if: always()
         run: docker build --tag frieden-pilot-test .
-      - name: Check out audited baseline for comparison
-        if: always()
-        uses: actions/checkout@v4
-        with:
-          ref: 3a9bcd259618ebf6052573cfcff4e201c6170c17
-          path: audited-baseline
-          persist-credentials: false
-      - name: Run baseline suite with the same dependencies
-        if: always()
-        continue-on-error: true
-        working-directory: audited-baseline
-        run: python -m pytest -q --tb=short --continue-on-collection-errors
